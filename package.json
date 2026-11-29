@@ -5,14 +5,24 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
+    "start": "node dist/server/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "snapshot:build-fixture": "python supervisor/snapshot_builder.py --mode fixture --output data/paidmcp_test_fixture.sqlite --manifest data/paidmcp_test_fixture.manifest.json"
   },
   "dependencies": {
-    "zod": "^3.23.8"
+    "@google-cloud/storage": "^9.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "mppx": "^0.22.1",
+    "stripe": "^23.2.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@vitest/coverage-v8": "^2.1.9",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
   }

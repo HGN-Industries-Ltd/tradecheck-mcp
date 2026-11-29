@@ -31,6 +31,51 @@ describe("loadConfig", () => {
       X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
     });
     expect(cfg.X402_NETWORK).toBe("base");
+    expect(cfg.X402_FACILITATOR_URL).toBe("https://x402.org/facilitator");
+  });
+
+  it("parses ACTIVE_PACKS subsets, deduplicates, and rejects unknown pack IDs", () => {
+    const subset = loadConfig({ ACTIVE_PACKS: "tariff, planning, tariff", HTTP_MAX_RETRIES: "0" });
+    expect(subset.ACTIVE_PACKS).toEqual(["tariff", "planning"]);
+
+    const all = loadConfig({ ACTIVE_PACKS: "all", HTTP_MAX_RETRIES: "0" });
+    expect(all.ACTIVE_PACKS).toEqual(["tariff", "validate", "sanctions", "planning"]);
+
+    expect(() => loadConfig({ ACTIVE_PACKS: "unknown_pack", HTTP_MAX_RETRIES: "0" })).toThrow(
+      /Unknown pack/
+    );
+    expect(() => loadConfig({ ACTIVE_PACKS: " , ", HTTP_MAX_RETRIES: "0" })).toThrow(
+      /ACTIVE_PACKS/
+    );
+  });
+
+  it("enforces complete Stripe MPP and MCP Marketplace configuration in production", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        STRIPE_SECRET_KEY: "sk_live_test",
+        STRIPE_PROFILE_ID: "prof_123",
+      })
+    ).toThrow(/MPP_SECRET_KEY/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        MCP_MARKETPLACE_API_KEY: "mkt_key_123",
+      })
+    ).toThrow(/MCP_MARKETPLACE_VERIFY_URL/);
+
+    const fullStripe = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      STRIPE_SECRET_KEY: "sk_live_test",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_checkout",
+    });
+    expect(fullStripe.GCP_REGION).toBe("europe-west2");
   });
 });
 

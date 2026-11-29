@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from .circuit_breakers import (
+    BudgetExceededError,
+    DoomLoopDetectedError,
+    FatalHttpStatusError,
+    validate_http_client_policy,
+)
+from .config import SupervisorConfig, load_supervisor_config
+from .dead_letter import DeadLetterPayload, send_dead_letter_alert
+from .publishers import (
+    GcsSnapshotPublisher,
+    GitHubPrPublisher,
+    PublishedSnapshotReceipt,
+    PullRequestReceipt,
+)
+from .repair_agent import GeminiHydrogenRepairAgent
+from .snapshot_builder import REPO_ROOT, build_snapshot
+from .upstream_sources import UpstreamDriftReport, collect_upstream_snapshot_data
+from .verification_gate import (
+    TestImmutabilityViolationError,
+    VerificationGateResult,
+    reset_workspace_clean,
+    run_verification_gate,
+)
+
+_HALT_EXCEPTIONS = (
+    BudgetExceededError,
+    DoomLoopDetectedError,
+    FatalHttpStatusError,
+    TestImmutabilityViolationError,
+)
+
+
+class SupervisorRunOutcome(BaseModel, frozen=True):
+    exit_code: Literal[0, 1]
+    status: Literal["NO_DRIFT", "SNAPSHOT_PUBLISHED", "PR_OPENED", "DEAD_LETTER_SENT"]
+    run_id: str
+    attempts_used: int = 0
+    model_calls: int = 0
+    tokens_used: int = 0
+    snapshot_receipt: PublishedSnapshotReceipt | None = None
+    pr_receipt: PullRequestReceipt | None = None
+    dead_letter: DeadLetterPayload | None = None
+
+
+def _default_utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _summarize_drifts(report: UpstreamDriftReport) -> str:
+    if not report.drifts:
+        return ""
+    return "\n".join(
+        f"[{d.pack_id}/{d.source}] {d.error_signature}" for d in report.drifts
+    )
+
+
+def run_daily_cycle(
+    config: SupervisorConfig,
+    repo_root: Path = REPO_ROOT,
+    *,
+    work_dir: Path | None = None,
+    run_id: str | None = None,
+    utc_now_fn: Callable[[], str] | None = None,
+    workspace_reset_fn: Callable[[Path], None] | None = None,
+    upstream_collector: Callable[[], UpstreamDriftReport] | None = None,
+    snapshot_builder_fn: Callable[..., dict[str, Any]] | None = None,
+    verification_gate_fn: Callable[[Path, Path | None], VerificationGateResult] | None = None,
+    repair_agent: GeminiHydrogenRepairAgent | None = None,
+    gcs_publisher: GcsSnapshotPublisher | None = None,
+    github_publisher: GitHubPrPublisher | None = None,
+    dead_letter_sender: Callable[[SupervisorConfig, DeadLetterPayload], None] | None = None,
+) -> SupervisorRunOutcome:
+    validate_http_client_policy(config.http_max_retries)
+    active_run_id = run_id or f"sup-{uuid.uuid4().hex[:12]}"
+    active_work_dir = work_dir or Path(tempfile.gettempdir()) / "paidmcp_supervisor"
+    active_work_dir.mkdir(parents=True, exist_ok=True)
+    active_utc_now = utc_now_fn or _default_utc_now
+    active_reset = workspace_reset_fn or reset_workspace_clean
+    active_collector = upstream_collector or collect_upstream_snapshot_data
+    active_snapshot_builder = snapshot_builder_fn or build_snapshot
+    active_gate = verification_gate_fn or run_verification_gate
+    active_dead_letter = dead_letter_sender or send_dead_letter_alert
+
+    def _halt_with_dead_letter(
+        *,
+        reason: str,
+        breaker_tripped: str | None,
+        drift_summary: str,
+        last_gate_stderr: str,
+        attempts_used: int,
+        model_calls: int,
+        tokens_used: int,
+    ) -> SupervisorRunOutcome:
+        payload = DeadLetterPayload(
+            run_id=active_run_id,
+            utc_timestamp=active_utc_now(),
+            reason=reason,
+            breaker_tripped=breaker_tripped,
+            drift_summary=drift_summary,
+            last_gate_stderr=last_gate_stderr,
+            tokens_used=tokens_used,
+            model_calls=model_calls,
+        )
+        active_dead_letter(config, payload)
+        return SupervisorRunOutcome(
+            exit_code=1,
+            status="DEAD_LETTER_SENT",
+            run_id=active_run_id,
+            attempts_used=attempts_used,
+            model_calls=model_calls,
+            tokens_used=tokens_used,
+            dead_letter=payload,
+        )
+
+    active_reset(repo_root)
+
+    try:
+        report = active_collector()
+    except _HALT_EXCEPTIONS as exc:
+        return _halt_with_dead_letter(
+            reason=str(exc),
+            breaker_tripped=type(exc).__name__,
+            drift_summary="Upstream probe halted on fatal status/breaker.",
+            last_gate_stderr="",
+            attempts_used=0,
+            model_calls=0,
+            tokens_used=0,
+        )
+
+    if report.status == "NO_DRIFT":
+        return SupervisorRunOutcome(
+            exit_code=0,
+            status="NO_DRIFT",
+            run_id=active_run_id,
+            attempts_used=0,
+            model_calls=0,
+            tokens_used=0,
+        )
+
+    if report.status == "DATA_REFRESH_READY":
+        candidate_sqlite = active_work_dir / "paidmcp_candidate.sqlite"
+        candidate_manifest = active_work_dir / "paidmcp_candidate.manifest.json"
+        active_snapshot_builder(
+            candidate_sqlite,
+            candidate_manifest,
+            mode="production",
+            production_payload=report.production_payload,
+        )
+        try:
+            gate = active_gate(repo_root, candidate_sqlite)
+        except _HALT_EXCEPTIONS as exc:
+            return _halt_with_dead_letter(
+                reason=str(exc),
+                breaker_tripped=type(exc).__name__,
+                drift_summary="Candidate snapshot verification halted.",
+                last_gate_stderr="",
+                attempts_used=0,
+                model_calls=0,
+                tokens_used=0,
+            )
+        if not gate.passed:
+            return _halt_with_dead_letter(
+                reason=f"Candidate snapshot failed verification gate at '{gate.failed_command}'.",
+                breaker_tripped=None,
+                drift_summary="Clean upstream data refresh failed Plane 1/2 verification.",
+                last_gate_stderr=gate.stderr_excerpt,
+                attempts_used=0,
+                model_calls=0,
+                tokens_used=0,
+            )
+
+        publisher = gcs_publisher or GcsSnapshotPublisher(config.gcs_snapshot_bucket)
+        receipt = publisher.publish_snapshot(candidate_sqlite, candidate_manifest)
+        return SupervisorRunOutcome(
+            exit_code=0,
+            status="SNAPSHOT_PUBLISHED",
+            run_id=active_run_id,
+            attempts_used=0,
+            model_calls=0,
+            tokens_used=0,
+            snapshot_receipt=receipt,
+        )
+
+    active_agent = repair_agent or GeminiHydrogenRepairAgent(config)
+    active_pr_publisher = github_publisher or GitHubPrPublisher(
+        config.github_repo,
+        config.github_token,
+    )
+    drift_summary = _summarize_drifts(report)
+    pack_id = report.drifts[0].pack_id if report.drifts else "snapshot_schema"
+    last_stderr = ""
+    attempts_used = 0
+
+    for attempt_number in (1, 2):
+        attempts_used = attempt_number
+        try:
+            repair_result = active_agent.attempt_repair(
+                pack_id=pack_id,
+                drift_details=report.drifts,
+                attempt_number=attempt_number,
+                previous_gate_stderr=last_stderr,
+            )
+            gate = active_gate(repo_root, None)
+            if gate.passed:
+                branch = f"supervisor/drift-{pack_id}-{active_run_id}"
+                pr_receipt = active_pr_publisher.open_drift_pr(
+                    branch=branch,
+                    title=f"[Plane 2] Repair {pack_id} upstream schema drift ({active_run_id})",
+                    body=(
+                        f"Automated Gemini 4 Hydrogen repair passed full verification gate "
+                        f"on attempt {attempt_number}/2.\n\n"
+                        f"Summary: {repair_result.summary}\n\n"
+                        f"Drifts:\n{drift_summary}\n"
+                    ),
+                )
+                return SupervisorRunOutcome(
+                    exit_code=0,
+                    status="PR_OPENED",
+                    run_id=active_run_id,
+                    attempts_used=attempts_used,
+                    model_calls=active_agent.budget.model_calls,
+                    tokens_used=active_agent.budget.total_tokens,
+                    pr_receipt=pr_receipt,
+                )
+            last_stderr = gate.stderr_excerpt
+        except _HALT_EXCEPTIONS as exc:
+            return _halt_with_dead_letter(
+                reason=str(exc),
+                breaker_tripped=type(exc).__name__,
+                drift_summary=drift_summary,
+                last_gate_stderr=last_stderr,
+                attempts_used=attempts_used,
+                model_calls=active_agent.budget.model_calls,
+                tokens_used=active_agent.budget.total_tokens,
+            )
+
+    return _halt_with_dead_letter(
+        reason="Verification gate failed on Attempt 2 (max 1 targeted retry exhausted).",
+        breaker_tripped=None,
+        drift_summary=drift_summary,
+        last_gate_stderr=last_stderr,
+        attempts_used=attempts_used,
+        model_calls=active_agent.budget.model_calls,
+        tokens_used=active_agent.budget.total_tokens,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    _ = argv
+    config = load_supervisor_config(os.environ)
+    outcome = run_daily_cycle(config, repo_root=REPO_ROOT)
+    print(json.dumps(outcome.model_dump(mode="json")))
+    return outcome.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

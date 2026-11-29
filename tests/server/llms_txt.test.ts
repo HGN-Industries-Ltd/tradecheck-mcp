@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../../src/config.js";
+import { composeRegistry } from "../../src/packs/composer.js";
+import { renderLlmsTxt } from "../../src/server/llms_txt.js";
+import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
+
+const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
+const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
+
+describe("renderLlmsTxt", () => {
+  it("lists only active pack tools and active public rail metadata without leaking secrets", () => {
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const cfg = loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        ACTIVE_PACKS: "tariff,planning",
+        PUBLIC_BASE_URL: "https://api.paidmcp.dev/",
+        X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+        STRIPE_SECRET_KEY: "sk_live_SUPER_SECRET_NEVER_EXPOSE",
+        STRIPE_PROFILE_ID: "prof_public_stripe_123",
+        MPP_SECRET_KEY: "mpp_SUPER_SECRET_KEY_1234567890",
+        STRIPE_CHECKOUT_URL: "https://buy.stripe.com/paidmcp_tier",
+        MCP_MARKETPLACE_API_KEY: "mkt_SUPER_SECRET_API_KEY",
+        MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      });
+      const registry = composeRegistry(cfg.ACTIVE_PACKS, store);
+      const rendered = renderLlmsTxt(cfg, registry, store.getMetadata());
+
+      expect(rendered).toContain("https://api.paidmcp.dev/mcp");
+      expect(rendered).toContain("prof_public_stripe_123");
+      expect(rendered).toContain("0x1111111111111111111111111111111111111111");
+      expect(rendered).toContain("https://buy.stripe.com/paidmcp_tier");
+      expect(rendered).toContain("`tariff_lookup` ($0.03 USD/call | pack: `tariff`)");
+      expect(rendered).toContain("`gpdo_class_a_rear_extension` ($0.03 USD/call | pack: `planning`)");
+      expect(rendered).not.toContain("validate_openapi_31");
+      expect(rendered).not.toContain("sanctions_screen_entity");
+      expect(rendered).not.toContain("sk_live_SUPER_SECRET_NEVER_EXPOSE");
+      expect(rendered).not.toContain("mpp_SUPER_SECRET_KEY_1234567890");
+      expect(rendered).not.toContain("mkt_SUPER_SECRET_API_KEY");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("renders development mode notice when no production payment rails are configured", () => {
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const cfg = loadConfig({ NODE_ENV: "development", HTTP_MAX_RETRIES: "0", ACTIVE_PACKS: "tariff" });
+      const registry = composeRegistry(cfg.ACTIVE_PACKS, store);
+      const rendered = renderLlmsTxt(cfg, registry, store.getMetadata());
+      expect(rendered).toContain("Development Mode");
+      expect(rendered).toContain("tariff_lookup");
+    } finally {
+      store.close();
+    }
+  });
+});

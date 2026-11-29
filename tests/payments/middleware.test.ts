@@ -1,0 +1,356 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../../src/config.js";
+import { composeRegistry } from "../../src/packs/composer.js";
+import { AppendOnlySettlementLedger } from "../../src/payments/ledger.js";
+import { MarketplaceLicenseVerifier } from "../../src/payments/marketplace_verifier.js";
+import { createHybridPaymentGate } from "../../src/payments/middleware.js";
+import {
+  StripeMppVerifier,
+  type MppxChargeFactory,
+} from "../../src/payments/stripe_mpp_verifier.js";
+import { X402FacilitatorVerifier } from "../../src/payments/x402_verifier.js";
+import { createPaidMcpHttpServer } from "../../src/server/http_server.js";
+import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
+
+const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
+const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
+
+describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0)) {
+      await fn();
+    }
+  });
+
+  async function setupIntegratedServer() {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-e2e-"));
+    const ledgerPath = join(dir, "ledger.jsonl");
+
+    const config = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "all",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+      X402_FACILITATOR_URL: "https://x402.org/facilitator",
+      STRIPE_SECRET_KEY: "sk_test_123",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_paidmcp",
+      MCP_MARKETPLACE_API_KEY: "mkt_secret_key",
+      MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      LEDGER_LOCAL_PATH: ledgerPath,
+    });
+
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const ledger = new AppendOnlySettlementLedger({ localPath: ledgerPath });
+
+    const x402Fetch = vi.fn<typeof fetch>(async (url) => {
+      const target = String(url);
+      if (target.endsWith("/verify")) {
+        return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ success: true, transaction: "0xbase_tx_999", network: "eip155:8453" }),
+        { status: 200 }
+      );
+    });
+    const x402Verifier = new X402FacilitatorVerifier({
+      facilitatorUrl: config.X402_FACILITATOR_URL,
+      fetchImpl: x402Fetch,
+    });
+
+    const receipt = Buffer.from(JSON.stringify({ reference: "pi_mpp_777" })).toString("base64url");
+    const stripeChargeFactory: MppxChargeFactory = () => async (req: Request) => {
+      if (req.headers.get("authorization") === "Payment spt_good_token") {
+        return {
+          status: 200 as const,
+          withReceipt: (res: Response) => {
+            const headers = new Headers(res.headers);
+            headers.set("Payment-Receipt", receipt);
+            return new Response(res.body, { status: res.status, headers });
+          },
+        };
+      }
+      return {
+        status: 402 as const,
+        challenge: new Response("payment required", {
+          status: 402,
+          headers: { "WWW-Authenticate": 'Payment method="stripe", intent="charge"' },
+        }),
+      };
+    };
+    const stripeMppVerifier = new StripeMppVerifier({
+      secretKey: config.STRIPE_SECRET_KEY!,
+      profileId: config.STRIPE_PROFILE_ID!,
+      mppSecretKey: config.MPP_SECRET_KEY!,
+      browserCheckoutUrl: config.STRIPE_CHECKOUT_URL!,
+      chargeFactory: stripeChargeFactory,
+    });
+
+    const marketplaceFetch = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({ active: true, keyId: "mktkey_1", tier: "pro", remainingCalls: 10 }),
+        { status: 200 }
+      )
+    );
+    const marketplaceVerifier = new MarketplaceLicenseVerifier({
+      apiKey: config.MCP_MARKETPLACE_API_KEY!,
+      verifyUrl: config.MCP_MARKETPLACE_VERIFY_URL!,
+      fetchImpl: marketplaceFetch,
+    });
+
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      x402Verifier,
+      stripeMppVerifier,
+      marketplaceVerifier,
+    });
+
+    const server = createPaidMcpHttpServer({
+      config,
+      registry,
+      snapshotStore,
+      paymentGate,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    return { baseUrl, ledgerPath };
+  }
+
+  const toolCallPayload = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "tariff_lookup",
+      arguments: { jurisdiction: "GB", code: "3209100000" },
+    },
+  });
+
+  it("returns HTTP 402 multi-rail challenge on unpaid tools/call and 303 redirect on browser Accept: text/html", async () => {
+    const { baseUrl } = await setupIntegratedServer();
+
+    const unpaid = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: toolCallPayload,
+    });
+    expect(unpaid.status).toBe(402);
+    expect(unpaid.headers.get("payment-required")).toBeTruthy();
+    expect(unpaid.headers.get("www-authenticate")).toContain("Payment ");
+    const body = (await unpaid.json()) as {
+      error: string;
+      priceUsd: number;
+      challenges: Array<{ rail: string }>;
+    };
+    expect(body.error).toBe("payment_required");
+    expect(body.priceUsd).toBe(0.03);
+    expect(body.challenges.map((c) => c.rail)).toEqual([
+      "x402",
+      "stripe_mpp",
+      "mcp_marketplace_key",
+    ]);
+
+    const browserPost = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      body: toolCallPayload,
+      redirect: "manual",
+    });
+    expect(browserPost.status).toBe(303);
+    expect(browserPost.headers.get("location")).toContain("https://buy.stripe.com/test_paidmcp");
+  });
+
+  it("accepts verified x402, Stripe MPP, and Marketplace payments, rejects bad proofs, and writes JSONL ledger", async () => {
+    const { baseUrl, ledgerPath } = await setupIntegratedServer();
+
+    // Free discovery tools/list bypasses payment completely
+    const listRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "tools/list", params: {} }),
+    });
+    expect(listRes.status).toBe(200);
+
+    // Invalid SPT returns 402 and does NOT invoke tool or write ledger
+    const badMpp = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Payment spt_invalid_token",
+      },
+      body: toolCallPayload,
+    });
+    expect(badMpp.status).toBe(402);
+
+    // Malformed x402 signature returns 402
+    const badX402 = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "PAYMENT-SIGNATURE": "!!!not-base64-json!!!",
+      },
+      body: toolCallPayload,
+    });
+    expect(badX402.status).toBe(402);
+
+    // Invalid short marketplace key returns 402
+    const badMkt = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-mcp-license-key": "short",
+      },
+      body: toolCallPayload,
+    });
+    expect(badMkt.status).toBe(402);
+
+    // Rail 1: x402
+    const x402Sig = Buffer.from(JSON.stringify({ signature: "0xsig" })).toString("base64");
+    const x402Res = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "PAYMENT-SIGNATURE": x402Sig,
+      },
+      body: toolCallPayload,
+    });
+    expect(x402Res.status).toBe(200);
+    expect(x402Res.headers.get("payment-response")).toBeTruthy();
+    expect(x402Res.headers.get("x-mcp-settlement-id")).toBe("0xbase_tx_999");
+
+    // Rail 2: Stripe MPP
+    const mppRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Payment spt_good_token",
+      },
+      body: toolCallPayload,
+    });
+    expect(mppRes.status).toBe(200);
+    expect(mppRes.headers.get("payment-receipt")).toBeTruthy();
+    expect(mppRes.headers.get("x-mcp-settlement-id")).toBe("pi_mpp_777");
+
+    // Rail 3: MCP Marketplace license key
+    const mktRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-mcp-license-key": "mcp_live_license_key_1234567890",
+      },
+      body: toolCallPayload,
+    });
+    expect(mktRes.status).toBe(200);
+    expect(mktRes.headers.get("x-mcp-settlement-id")).toMatch(/^mkt_mktkey_1_/);
+
+    const ledgerLines = readFileSync(ledgerPath, "utf8").trim().split("\n");
+    expect(ledgerLines).toHaveLength(3);
+    const railsRecorded = ledgerLines.map(
+      (line) => (JSON.parse(line) as { rail: string }).rail
+    );
+    expect(railsRecorded).toEqual(["x402", "stripe_mpp", "mcp_marketplace_key"]);
+  });
+
+  it("rejects failed x402/marketplace proofs and proofs targeting disabled rails with HTTP 402", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-disabled-rails-"));
+    const ledgerPath = join(dir, "ledger.jsonl");
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      LEDGER_LOCAL_PATH: ledgerPath,
+    });
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const ledger = new AppendOnlySettlementLedger({ localPath: ledgerPath });
+    const paymentGate = createHybridPaymentGate({ config, ledger });
+    const server = createPaidMcpHttpServer({ config, registry, snapshotStore, paymentGate });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    for (const headers of [
+      { "PAYMENT-SIGNATURE": "abc" },
+      { Authorization: "Payment spt_123" },
+      { "x-mcp-license-key": "mcp_live_license_key_1234567890" },
+    ]) {
+      const res = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: toolCallPayload,
+      });
+      expect(res.status).toBe(402);
+      const json = (await res.json()) as { error: string };
+      expect(json.error).toBe("payment_verification_failed");
+    }
+
+    // Default constructor wiring with all 3 rails enabled in config emits 402 with real mppx + x402 headers
+    const allRailsConfig = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+      STRIPE_SECRET_KEY: "sk_test_123",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_paidmcp",
+      MCP_MARKETPLACE_API_KEY: "mkt_secret",
+      MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      LEDGER_LOCAL_PATH: ledgerPath,
+    });
+    const defaultGate = createHybridPaymentGate({ config: allRailsConfig, ledger });
+    const defaultServer = createPaidMcpHttpServer({
+      config: allRailsConfig,
+      registry,
+      snapshotStore,
+      paymentGate: defaultGate,
+    });
+    await new Promise<void>((resolve) => defaultServer.listen(0, "127.0.0.1", resolve));
+    const defaultPort = (defaultServer.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        defaultServer.close((err) => (err ? reject(err) : resolve()))
+      );
+    });
+    const challengeRes = await fetch(`http://127.0.0.1:${defaultPort}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: toolCallPayload,
+    });
+    expect(challengeRes.status).toBe(402);
+    expect(challengeRes.headers.get("www-authenticate")).toContain('method="stripe"');
+    expect(challengeRes.headers.get("payment-required")).toBeTruthy();
+  });
+});

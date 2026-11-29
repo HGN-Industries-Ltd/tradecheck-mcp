@@ -1,0 +1,325 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ZodError } from "zod";
+import {
+  SanctionsScreenOutputSchema,
+  UkEntityComplianceOutputSchema,
+} from "../../src/packs/sanctions/schemas.js";
+import {
+  jaroWinklerSimilarity,
+  levenshteinSimilarity,
+  normalizeEntityText,
+  scoreEntityName,
+} from "../../src/packs/sanctions/matcher.js";
+import { registerSanctionsPack } from "../../src/packs/sanctions/index.js";
+import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
+import { DeterministicToolRegistry } from "../../src/tools/registry.js";
+
+const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
+const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
+
+describe("Sanctions deterministic matcher", () => {
+  it("folds Unicode NFKD diacritics, strips punctuation, and normalizes whitespace", () => {
+    expect(normalizeEntityText("  Bánco Nacionál de Cúba!  ")).toBe("banco nacional de cuba");
+    expect(normalizeEntityText("VTB Bank (Public Joint-Stock Company)")).toBe(
+      "vtb bank public joint stock company"
+    );
+    expect(normalizeEntityText("PAO, Sbérbank---")).toBe("pao sberbank");
+  });
+
+  it("computes deterministic Levenshtein and Jaro-Winkler similarities", () => {
+    expect(levenshteinSimilarity("sberbank", "sberbank")).toBe(1);
+    expect(levenshteinSimilarity("abc", "")).toBe(0);
+    expect(jaroWinklerSimilarity("sberbank", "sberbank")).toBe(1);
+    expect(jaroWinklerSimilarity("kim chol sun", "kim chol sam")).toBeGreaterThan(0.9);
+    expect(jaroWinklerSimilarity("tesco plc", "sberbank of russia")).toBeLessThan(0.6);
+  });
+
+  it("scores exact matches as 1 and token-swapped diacritic matches above 0.95", () => {
+    const exact = scoreEntityName(
+      normalizeEntityText("Sberbank of Russia"),
+      normalizeEntityText("Sberbank of Russia")
+    );
+    expect(exact).toEqual({ exact: true, score: 1 });
+
+    const swapped = scoreEntityName(
+      normalizeEntityText("PAO Sbérbank"),
+      normalizeEntityText("Sberbank PAO")
+    );
+    expect(swapped.exact).toBe(false);
+    expect(swapped.score).toBeGreaterThanOrEqual(0.95);
+    expect(swapped.score).toBeLessThan(1);
+
+    const moderate = scoreEntityName(
+      normalizeEntityText("Kim Chol Sun"),
+      normalizeEntityText("Kim Chol Sam")
+    );
+    expect(moderate.exact).toBe(false);
+    expect(moderate.score).toBeGreaterThanOrEqual(0.85);
+    expect(moderate.score).toBeLessThan(0.95);
+  });
+});
+
+describe("Pack 3 (sanctions): UK FCDO, US OFAC SDN & UK Companies House cross-check", () => {
+  let store: ReadOnlySnapshotStore;
+  let registry: DeterministicToolRegistry;
+
+  beforeAll(() => {
+    store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    registry = new DeterministicToolRegistry();
+    registerSanctionsPack(registry, store);
+  });
+
+  afterAll(() => {
+    store.close();
+  });
+
+  it("registers sanctions_screen_entity ($0.03) and uk_entity_compliance_check ($0.07) under packId 'sanctions'", () => {
+    expect(registry.listNames()).toEqual([
+      "sanctions_screen_entity",
+      "uk_entity_compliance_check",
+    ]);
+    expect(registry.getPriceUsd("sanctions_screen_entity")).toBe(0.03);
+    expect(registry.getPriceUsd("uk_entity_compliance_check")).toBe(0.07);
+    expect(registry.getTool("sanctions_screen_entity").packId).toBe("sanctions");
+    expect(registry.getTool("uk_entity_compliance_check").packId).toBe("sanctions");
+  });
+
+  it("returns an exact UK FCDO hit with score 1 and matchBasis EXACT", async () => {
+    const raw = await registry.invoke("sanctions_screen_entity", {
+      queryName: "Sberbank of Russia",
+    });
+    const parsed = SanctionsScreenOutputSchema.parse(raw);
+
+    expect(parsed.matched).toBe(true);
+    expect(parsed.highestScore).toBe(1);
+    expect(parsed.matches[0]).toMatchObject({
+      source: "UK_FCDO",
+      uniqueRef: "RUS0196",
+      primaryName: "Sberbank of Russia",
+      matchedText: "Sberbank of Russia",
+      entityType: "ENTITY",
+      score: 1,
+      matchBasis: "EXACT",
+    });
+    expect(parsed.snapshotSha256).toBe(store.getMetadata().sqliteSha256);
+    expect(parsed.listSnapshotUtc).toBe(store.getMetadata().builtAtUtc);
+  });
+
+  it("returns an alias exact hit and an alias fuzzy hit with diacritics and token swap", async () => {
+    const aliasExact = SanctionsScreenOutputSchema.parse(
+      await registry.invoke("sanctions_screen_entity", {
+        queryName: "National Bank of Cuba",
+      })
+    );
+    expect(aliasExact.matched).toBe(true);
+    expect(aliasExact.highestScore).toBe(1);
+    expect(aliasExact.matches[0]).toMatchObject({
+      source: "US_OFAC",
+      uniqueRef: "OFAC-15036",
+      primaryName: "Banco Nacional de Cuba",
+      matchedText: "National Bank of Cuba",
+      matchBasis: "ALIAS_EXACT",
+    });
+
+    const aliasFuzzy = SanctionsScreenOutputSchema.parse(
+      await registry.invoke("sanctions_screen_entity", {
+        queryName: "Róssii Sbérbank",
+        minMatchScore: 0.85,
+      })
+    );
+    expect(aliasFuzzy.matched).toBe(true);
+    expect(aliasFuzzy.matches[0]).toMatchObject({
+      source: "UK_FCDO",
+      uniqueRef: "RUS0196",
+      matchedText: "Sberbank Rossii",
+      matchBasis: "FUZZY_JARO_WINKLER",
+    });
+    expect(aliasFuzzy.highestScore).toBeGreaterThanOrEqual(0.95);
+  });
+
+  it("filters by source and entityType and returns matched=false for clean entities", async () => {
+    const ofacOnly = SanctionsScreenOutputSchema.parse(
+      await registry.invoke("sanctions_screen_entity", {
+        queryName: "Sberbank of Russia",
+        sources: ["US_OFAC"],
+      })
+    );
+    expect(ofacOnly.matched).toBe(false);
+    expect(ofacOnly.highestScore).toBe(0);
+    expect(ofacOnly.matches).toEqual([]);
+
+    const vesselHit = SanctionsScreenOutputSchema.parse(
+      await registry.invoke("sanctions_screen_entity", {
+        queryName: "Pegas",
+        entityType: "VESSEL",
+      })
+    );
+    expect(vesselHit.matched).toBe(true);
+    expect(vesselHit.matches[0]?.uniqueRef).toBe("OFAC-36510");
+
+    const clean = SanctionsScreenOutputSchema.parse(
+      await registry.invoke("sanctions_screen_entity", {
+        queryName: "Tesco PLC",
+      })
+    );
+    expect(clean.matched).toBe(false);
+    expect(clean.highestScore).toBe(0);
+    expect(clean.matches).toEqual([]);
+  });
+
+  it("returns PASS for an active non-insolvent UK company with zero sanctions hits", async () => {
+    const byNumber = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "00445790",
+        officerNames: ["Jane Doe"],
+      })
+    );
+    expect(byNumber.decision).toBe("PASS");
+    expect(byNumber.companyFoundInSnapshot).toBe(true);
+    expect(byNumber.companyRecord).toMatchObject({
+      companyNumber: "00445790",
+      companyName: "TESCO PLC",
+      companyStatus: "active",
+      insolvencyFlag: false,
+      sicCodes: ["47110"],
+    });
+    expect(byNumber.sanctionsHits).toEqual([]);
+    expect(byNumber.ruleTrace.length).toBeGreaterThan(0);
+
+    const byName = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyName: "Vodafone Group Public Limited Company",
+      })
+    );
+    expect(byName.decision).toBe("PASS");
+    expect(byName.companyFoundInSnapshot).toBe(true);
+    expect(byName.companyRecord?.companyNumber).toBe("02091316");
+  });
+
+  it("returns BLOCK for dissolved or insolvent UK companies", async () => {
+    const dissolved = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "09999999",
+      })
+    );
+    expect(dissolved.decision).toBe("BLOCK");
+    expect(dissolved.companyFoundInSnapshot).toBe(true);
+    expect(dissolved.companyRecord?.companyStatus).toBe("dissolved");
+    expect(dissolved.ruleTrace.some((line) => line.includes("dissolved"))).toBe(true);
+
+    const liquidation = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "07569031",
+      })
+    );
+    expect(liquidation.decision).toBe("BLOCK");
+    expect(liquidation.companyRecord?.insolvencyFlag).toBe(true);
+    expect(liquidation.ruleTrace.some((line) => line.includes("INSOLVENCY"))).toBe(true);
+  });
+
+  it("returns BLOCK for an active company with a high-confidence sanctioned officer", async () => {
+    const res = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "00445790",
+        officerNames: ["Kim Chol Sam"],
+      })
+    );
+    expect(res.decision).toBe("BLOCK");
+    expect(res.companyFoundInSnapshot).toBe(true);
+    expect(res.sanctionsHits).toHaveLength(1);
+    expect(res.sanctionsHits[0]).toMatchObject({
+      screenedSubject: "Kim Chol Sam",
+      role: "OFFICER",
+      hit: {
+        source: "UK_FCDO",
+        uniqueRef: "DPR0041",
+        score: 1,
+        matchBasis: "EXACT",
+      },
+    });
+  });
+
+  it("returns REVIEW for moderate fuzzy sanctions hits (minMatchScore <= score < 0.95)", async () => {
+    const res = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "00445790",
+        officerNames: ["Kim Chol Sun"],
+        minMatchScore: 0.85,
+      })
+    );
+    expect(res.decision).toBe("REVIEW");
+    expect(res.companyFoundInSnapshot).toBe(true);
+    expect(res.sanctionsHits).toHaveLength(1);
+    const hitScore = res.sanctionsHits[0]?.hit.score ?? 0;
+    expect(hitScore).toBeGreaterThanOrEqual(0.85);
+    expect(hitScore).toBeLessThan(0.95);
+    expect(res.ruleTrace.some((line) => line.includes("REVIEW"))).toBe(true);
+  });
+
+  it("returns REVIEW (never false PASS) when company is absent from snapshot, and BLOCK if officer is sanctioned", async () => {
+    const unknownByNumber = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "99999999",
+      })
+    );
+    expect(unknownByNumber.decision).toBe("REVIEW");
+    expect(unknownByNumber.companyFoundInSnapshot).toBe(false);
+    expect(unknownByNumber.companyRecord).toBeNull();
+    expect(
+      unknownByNumber.ruleTrace.some((line) => line.includes("NOT_FOUND_IN_SNAPSHOT"))
+    ).toBe(true);
+
+    const unknownWithSanctionedOfficer = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "99999999",
+        officerNames: ["Kim Chol Sam"],
+      })
+    );
+    expect(unknownWithSanctionedOfficer.decision).toBe("BLOCK");
+    expect(unknownWithSanctionedOfficer.companyFoundInSnapshot).toBe(false);
+
+    const unknownSanctionedCompanyName = UkEntityComplianceOutputSchema.parse(
+      await registry.invoke("uk_entity_compliance_check", {
+        companyName: "Sberbank of Russia",
+      })
+    );
+    expect(unknownSanctionedCompanyName.decision).toBe("BLOCK");
+    expect(unknownSanctionedCompanyName.companyFoundInSnapshot).toBe(false);
+    expect(unknownSanctionedCompanyName.sanctionsHits[0]).toMatchObject({
+      screenedSubject: "Sberbank of Russia",
+      role: "COMPANY",
+      hit: {
+        source: "UK_FCDO",
+        uniqueRef: "RUS0196",
+        score: 1,
+      },
+    });
+  });
+
+  it("fails fast on invalid inputs via strict Zod schemas", async () => {
+    await expect(
+      registry.invoke("sanctions_screen_entity", {
+        queryName: "A",
+      })
+    ).rejects.toThrow(ZodError);
+
+    await expect(
+      registry.invoke("sanctions_screen_entity", {
+        queryName: "Tesco PLC",
+        minMatchScore: 0.5,
+      })
+    ).rejects.toThrow(ZodError);
+
+    await expect(
+      registry.invoke("uk_entity_compliance_check", {
+        officerNames: ["Jane Doe"],
+      })
+    ).rejects.toThrow(ZodError);
+
+    await expect(
+      registry.invoke("uk_entity_compliance_check", {
+        companyNumber: "BAD",
+      })
+    ).rejects.toThrow(ZodError);
+  });
+});

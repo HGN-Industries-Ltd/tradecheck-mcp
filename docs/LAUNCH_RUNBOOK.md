@@ -1,0 +1,136 @@
+# PaidMCP — Cloud Run Deployment & 5-Directory Launch Runbook
+
+## 1. GCP Infrastructure Bootstrap (`europe-west2` London Primary)
+
+Set your project variables:
+```powershell
+$PROJECT_ID = "your-gcp-project-id"
+$REGION = "europe-west2"
+$AR_REPO = "paidmcp"
+$PUBLIC_DOMAIN = "https://api.paidmcp.dev"
+```
+
+### 1.1 Enable APIs & Create Artifact Registry + GCS Buckets
+```powershell
+gcloud config set project $PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com cloudscheduler.googleapis.com storage.googleapis.com aiplatform.googleapis.com
+
+gcloud artifacts repositories create $AR_REPO `
+  --repository-format=docker `
+  --location=$REGION
+
+# Versioned snapshot bucket (Plane 2 writes verified snapshots; Plane 1 reads)
+gcloud storage buckets create "gs://${PROJECT_ID}-paidmcp-snapshots" `
+  --location=$REGION --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update "gs://${PROJECT_ID}-paidmcp-snapshots" --versioning
+
+# Append-only settlement ledger bucket (30-day retention policy)
+gcloud storage buckets create "gs://${PROJECT_ID}-paidmcp-ledger" `
+  --location=$REGION --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update "gs://${PROJECT_ID}-paidmcp-ledger" --retention-period=30d
+```
+
+### 1.2 Provision Secrets in Secret Manager
+Store each secret cleanly (never bake into Docker images or `llms.txt`):
+```powershell
+foreach ($name in @(
+  "STRIPE_SECRET_KEY",
+  "MPP_SECRET_KEY",
+  "MCP_MARKETPLACE_API_KEY",
+  "GEMINI_API_KEY",
+  "RESEND_API_KEY",
+  "GITHUB_TOKEN"
+)) {
+  gcloud secrets create $name --replication-policy="automatic"
+}
+# Populate each value:
+# "sk_live_..." | gcloud secrets versions add STRIPE_SECRET_KEY --data-file=-
+```
+
+---
+
+## 2. Build & Deploy Plane 1 (Zero-Token Deterministic MCP Server)
+
+### 2.1 Build & Push Plane 1 Image Remotely via Cloud Build (Zero Local Docker)
+```powershell
+$PLANE1_IMAGE = "${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/plane1:latest"
+gcloud builds submit --tag $PLANE1_IMAGE .
+```
+
+### 2.2 Deploy Unified Service (`ACTIVE_PACKS=all`, 8 Tools)
+```powershell
+gcloud run deploy paidmcp-api `
+  --image=$PLANE1_IMAGE `
+  --region=$REGION `
+  --platform=managed `
+  --allow-unauthenticated `
+  --port=8080 `
+  --min-instances=0 `
+  --max-instances=20 `
+  --concurrency=80 `
+  --cpu=1 `
+  --memory=512Mi `
+  --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=all,HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=${PUBLIC_DOMAIN},X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,MCP_MARKETPLACE_VERIFY_URL=https://api.mcpmarketplace.example/v1/verify,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
+  --set-secrets="STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
+```
+
+### 2.3 Optional Per-Pack Subdomain Deployments (Same Container Image)
+Deploy specialized 2-tool MCP endpoints for tightest directory discovery ranking:
+```powershell
+foreach ($pack in @("tariff", "validate", "sanctions", "planning")) {
+  gcloud run deploy "paidmcp-${pack}" `
+    --image=$PLANE1_IMAGE `
+    --region=$REGION `
+    --allow-unauthenticated `
+    --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=${pack},HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=https://${pack}.paidmcp.dev,X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
+    --set-secrets="STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
+}
+```
+
+---
+
+## 3. Build & Schedule Plane 2 (Daily 03:00 UTC Self-Healing Supervisor)
+
+```powershell
+$PLANE2_IMAGE = "${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/plane2-supervisor:latest"
+gcloud builds submit --config=supervisor/cloudbuild.yaml --substitutions="_IMAGE=${PLANE2_IMAGE}" .
+
+gcloud run jobs deploy paidmcp-supervisor `
+  --image=$PLANE2_IMAGE `
+  --region=$REGION `
+  --tasks=1 `
+  --max-retries=0 `
+  --task-timeout=15m `
+  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=your-org/PaidMCP,DEAD_LETTER_ALERT_EMAIL=ops@paidmcp.dev" `
+  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,RESEND_API_KEY=RESEND_API_KEY:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest"
+
+gcloud scheduler jobs create http paidmcp-daily-supervisor `
+  --location=$REGION `
+  --schedule="0 3 * * *" `
+  --time-zone="Etc/UTC" `
+  --uri="https://${REGION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT_ID}/jobs/paidmcp-supervisor:run" `
+  --http-method=POST `
+  --oauth-service-account-email="paidmcp-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
+```
+
+---
+
+## 4. Weekend KYC & 5-Directory Launch Checklist
+
+1. **Base Mainnet USDC / x402 (Coinbase CDP):**
+   - Configure non-custodial Base mainnet EVM wallet address in `X402_RECEIVER_ADDRESS`.
+   - Verify Coinbase CDP Facilitator URL (`X402_FACILITATOR_URL`) accepts Base mainnet `eip155:8453` USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`).
+   - Run live `$0.03` test call against `tariff_lookup` and confirm settlement tx in `PAYMENT-RESPONSE` and `gs://${PROJECT_ID}-paidmcp-ledger`.
+2. **Stripe UK Entity & Stripe Directory:**
+   - Complete Stripe UK business KYC and enable **Machine Payments Protocol (MPP / Shared Payment Tokens)**.
+   - Create a `$29/mo` Stripe Checkout Payment Link (1,500 calls/mo key provisioning) and set `STRIPE_CHECKOUT_URL`.
+   - Verify `https://api.paidmcp.dev/llms.txt` publicly advertises `STRIPE_PROFILE_ID`, tool catalog, and prices.
+   - Send Stripe Directory listing submission to **`machine-payments@stripe.com`** with `STRIPE_PROFILE_ID`, `https://api.paidmcp.dev/llms.txt`, and `https://api.paidmcp.dev/mcp`.
+3. **Glama ("A" Security Grade):**
+   - Submit repository and live MCP endpoint to Glama.
+   - Confirm `SECURITY.md`, read-only container hygiene, zero LLM tokens on Plane 1, and strict Zod schemas achieve an **"A" security grade** badge.
+4. **MCP Marketplace (85% Revenue Share):**
+   - Register the server with `$29/mo` (1,500 calls/mo) subscription tier and tiered metered pricing (`$0.03` / `$0.06` / `$0.07`).
+   - Connect Stripe Connect UK payouts and configure `MCP_MARKETPLACE_API_KEY` + `MCP_MARKETPLACE_VERIFY_URL`.
+5. **Cross-List on Agent Directories:**
+   - Submit canonical `POST https://api.paidmcp.dev/mcp` and `GET https://api.paidmcp.dev/llms.txt` to **Smithery**, **PulseMCP**, and **`mcp.so`**.

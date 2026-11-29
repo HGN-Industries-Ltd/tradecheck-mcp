@@ -2,21 +2,32 @@ FROM node:22-alpine AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json* tsconfig.json ./
-RUN npm ci || npm install
+RUN npm ci
 COPY src ./src
 RUN npm run build
 
 FROM node:22-alpine
 
 WORKDIR /app
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    PORT=8080 \
+    HTTP_MAX_RETRIES=0 \
+    SNAPSHOT_SQLITE_PATH=/app/data/paidmcp.sqlite \
+    SNAPSHOT_MANIFEST_PATH=/app/data/snapshot_manifest.json \
+    LEDGER_LOCAL_PATH=/tmp/paidmcp_ledger.jsonl
+
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev || npm install --omit=dev
+RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY public ./public
+COPY data/paidmcp.sqlite data/snapshot_manifest.json ./data/
 
-RUN addgroup -S paidmcp && adduser -S paidmcp -G paidmcp
-USER paidmcp
+RUN addgroup -S -g 1001 paidmcp && adduser -S -u 1001 -G paidmcp paidmcp \
+    && chown -R paidmcp:paidmcp /app
+USER 1001:1001
 
 EXPOSE 8080
-CMD ["node", "dist/index.js"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["node", "dist/server/main.js"]

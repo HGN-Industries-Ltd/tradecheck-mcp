@@ -1,16 +1,17 @@
-# PaidMCP — Deterministic Agent Tooling Service
+# PaidMCP — Deterministic UK & Global Compliance MCP Server
 
-> Status: Scaffolded. Lock exact niche, endpoints, pricing, and upstream sources during `/grill-me`.
+> 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.
 
 ## Service Summary
-- **Niche:** `[TO_LOCK_IN_GRILL_ME]` (e.g., Multi-State Contractor License & Sanctions Cross-Check / Municipal Zoning Calculator / Harmonized Tariff Engine / OpenAPI-FHIR Validator)
-- **Execution Guarantee:** 100% deterministic, zero-LLM fast path with strict JSON input/output schemas.
+- **Architecture:** Modular Multi-Pack Engine (`tariff`, `validate`, `sanctions`, `planning`) served from `europe-west2` (London) or per-pack subdomains.
+- **Execution Guarantee:** Zero live LLM calls in Plane 1. Every tool runs deterministic statutory math, schema validation, or local SQLite lookups.
+- **Pricing Tiers:** $0.03/call standard lookups & validations; $0.06–$0.07/call multi-rule landed-cost, FHIR UK Core, GPDO loft/outbuilding, and UK entity cross-checks; $29/mo MCP Marketplace tier (1,500 calls/mo).
 - **Payment Protocols:**
-  - `x402` (HTTP 402 USDC micropayments on Base / Solana)
-  - `Stripe MPP` (HTTP 402 Shared Payment Token + browser fallback Checkout)
-  - `MCP Marketplace` (API key / Stripe Connect licensing)
+  - `x402` (HTTP 402 USDC micropayments on Base via Coinbase CDP facilitator)
+  - `Stripe MPP` (HTTP 402 Shared Payment Token + `Accept: text/html` browser Checkout redirect)
+  - `MCP Marketplace` (`x-mcp-license-key` licensing, 85% rev share)
 
-## Endpoints (Planned)
-- `GET /health` — Unauthenticated liveness & schema version check
-- `POST /mcp` — Streamable HTTP MCP transport (`tools/list`, `tools/call`)
-- `GET /llms.txt` — Machine-readable discovery manifest for Stripe Directory & autonomous agents
+## Endpoints
+- `GET /health` — Unauthenticated liveness & snapshot SHA-256 checksum
+- `POST /mcp` — Streamable HTTP MCP transport (`initialize`, `ping`, `tools/list` free; `tools/call` gated via HTTP 402)
+- `GET /llms.txt` — Dynamic machine-readable discovery manifest rendered from active packs & Stripe Directory metadata

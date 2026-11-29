@@ -10,3 +10,7 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+.coverage
+coverage/
+data/paidmcp.sqlite
+data/snapshot_manifest.json

@@ -1,0 +1,258 @@
+import type {
+  ReadOnlySnapshotStore,
+  SanctionsEntryRecord,
+  UkCompanyRecord,
+} from "../../storage/snapshot_store.js";
+import { normalizeEntityText, scoreEntityName } from "./matcher.js";
+import type {
+  SanctionsMatch,
+  SanctionsMatchBasis,
+  SanctionsScreenInput,
+  SanctionsScreenOutput,
+  SanctionsSource,
+  UkComplianceCompanyRecord,
+  UkComplianceSanctionsHit,
+  UkEntityComplianceInput,
+  UkEntityComplianceOutput,
+} from "./schemas.js";
+
+const HIGH_CONFIDENCE_BLOCK_THRESHOLD = 0.95;
+const ALL_SANCTIONS_SOURCES: readonly SanctionsSource[] = ["UK_FCDO", "US_OFAC"];
+
+interface CandidateEvaluation {
+  readonly matchedText: string;
+  readonly score: number;
+  readonly matchBasis: SanctionsMatchBasis;
+}
+
+function basisPriority(basis: SanctionsMatchBasis): number {
+  switch (basis) {
+    case "EXACT":
+      return 3;
+    case "ALIAS_EXACT":
+      return 2;
+    case "FUZZY_JARO_WINKLER":
+      return 1;
+  }
+}
+
+function evaluateEntryAgainstQuery(
+  normalizedQuery: string,
+  entry: SanctionsEntryRecord
+): CandidateEvaluation {
+  const primaryResult = scoreEntityName(normalizedQuery, entry.normalizedName);
+  let best: CandidateEvaluation = {
+    matchedText: entry.primaryName,
+    score: primaryResult.score,
+    matchBasis: primaryResult.exact ? "EXACT" : "FUZZY_JARO_WINKLER",
+  };
+
+  for (const alias of entry.aliases) {
+    const aliasResult = scoreEntityName(normalizedQuery, alias.normalizedAlias);
+    const candidate: CandidateEvaluation = {
+      matchedText: alias.aliasName,
+      score: aliasResult.score,
+      matchBasis: aliasResult.exact ? "ALIAS_EXACT" : "FUZZY_JARO_WINKLER",
+    };
+
+    if (
+      candidate.score > best.score ||
+      (candidate.score === best.score &&
+        basisPriority(candidate.matchBasis) > basisPriority(best.matchBasis))
+    ) {
+      best = candidate;
+    }
+  }
+
+  return best;
+}
+
+function compareStringsAscii(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+export function screenSanctionsEntity(
+  store: ReadOnlySnapshotStore,
+  input: SanctionsScreenInput
+): SanctionsScreenOutput {
+  const meta = store.getMetadata();
+  const normalizedQuery = normalizeEntityText(input.queryName);
+
+  if (normalizedQuery.length === 0) {
+    return {
+      matched: false,
+      highestScore: 0,
+      matches: [],
+      listSnapshotUtc: meta.builtAtUtc,
+      snapshotSha256: meta.sqliteSha256,
+    };
+  }
+
+  const uniqueSources = Array.from(new Set(input.sources));
+  const entries = store.listSanctionsEntries(uniqueSources, input.entityType);
+  const matches: SanctionsMatch[] = [];
+
+  for (const entry of entries) {
+    const best = evaluateEntryAgainstQuery(normalizedQuery, entry);
+    if (best.score >= input.minMatchScore) {
+      matches.push({
+        source: entry.source,
+        uniqueRef: entry.uniqueRef,
+        primaryName: entry.primaryName,
+        matchedText: best.matchedText,
+        entityType: entry.entityType,
+        regime: entry.regime,
+        score: best.score,
+        matchBasis: best.matchBasis,
+      });
+    }
+  }
+
+  matches.sort((left, right) => {
+    if (right.score !== left.score) {
+      return right.score - left.score;
+    }
+    const sourceOrder = compareStringsAscii(left.source, right.source);
+    if (sourceOrder !== 0) {
+      return sourceOrder;
+    }
+    return compareStringsAscii(left.uniqueRef, right.uniqueRef);
+  });
+
+  return {
+    matched: matches.length > 0,
+    highestScore: matches[0]?.score ?? 0,
+    matches,
+    listSnapshotUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+  };
+}
+
+function toComplianceCompanyRecord(row: UkCompanyRecord): UkComplianceCompanyRecord {
+  return {
+    companyNumber: row.companyNumber,
+    companyName: row.companyName,
+    companyStatus: row.companyStatus,
+    insolvencyFlag: row.insolvencyFlag,
+    sicCodes: [...row.sicCodes],
+  };
+}
+
+export function checkUkEntityCompliance(
+  store: ReadOnlySnapshotStore,
+  input: UkEntityComplianceInput
+): UkEntityComplianceOutput {
+  const ruleTrace: string[] = [];
+  let companyRow: UkCompanyRecord | null = null;
+
+  if (input.companyNumber !== undefined) {
+    companyRow = store.getUkCompanyByNumber(input.companyNumber);
+    ruleTrace.push(
+      companyRow !== null
+        ? `COMPANY_LOOKUP_BY_NUMBER_HIT:${companyRow.companyNumber}`
+        : `COMPANY_LOOKUP_BY_NUMBER_MISS:${input.companyNumber}`
+    );
+  } else if (input.companyName !== undefined) {
+    const normalizedName = normalizeEntityText(input.companyName);
+    companyRow = store.getUkCompanyByNormalizedName(normalizedName);
+    ruleTrace.push(
+      companyRow !== null
+        ? `COMPANY_LOOKUP_BY_NAME_HIT:${companyRow.companyNumber}`
+        : `COMPANY_LOOKUP_BY_NAME_MISS:${input.companyName}`
+    );
+  }
+
+  const companySubjects: string[] = [];
+  const seenCompanyNormalized = new Set<string>();
+  if (companyRow !== null) {
+    companySubjects.push(companyRow.companyName);
+    seenCompanyNormalized.add(companyRow.normalizedName);
+  }
+  if (input.companyName !== undefined) {
+    const normalizedInputCompany = normalizeEntityText(input.companyName);
+    if (!seenCompanyNormalized.has(normalizedInputCompany)) {
+      companySubjects.push(input.companyName);
+      seenCompanyNormalized.add(normalizedInputCompany);
+    }
+  }
+
+  const sanctionsHits: UkComplianceSanctionsHit[] = [];
+
+  for (const subject of companySubjects) {
+    const result = screenSanctionsEntity(store, {
+      queryName: subject,
+      entityType: "ANY",
+      minMatchScore: input.minMatchScore,
+      sources: [...ALL_SANCTIONS_SOURCES],
+    });
+    for (const hit of result.matches) {
+      sanctionsHits.push({
+        screenedSubject: subject,
+        role: "COMPANY",
+        hit,
+      });
+    }
+  }
+
+  for (const officerName of input.officerNames) {
+    const result = screenSanctionsEntity(store, {
+      queryName: officerName,
+      entityType: "ANY",
+      minMatchScore: input.minMatchScore,
+      sources: [...ALL_SANCTIONS_SOURCES],
+    });
+    for (const hit of result.matches) {
+      sanctionsHits.push({
+        screenedSubject: officerName,
+        role: "OFFICER",
+        hit,
+      });
+    }
+  }
+
+  const companyFoundInSnapshot = companyRow !== null;
+  const hasHighConfidenceSanctionsHit = sanctionsHits.some(
+    (entry) => entry.hit.score >= HIGH_CONFIDENCE_BLOCK_THRESHOLD
+  );
+  const hasModerateSanctionsHit = sanctionsHits.some(
+    (entry) =>
+      entry.hit.score >= input.minMatchScore && entry.hit.score < HIGH_CONFIDENCE_BLOCK_THRESHOLD
+  );
+  const hasInsolvency = companyRow !== null && companyRow.insolvencyFlag === true;
+  const hasNonActiveStatus = companyRow !== null && companyRow.companyStatus !== "active";
+
+  if (hasHighConfidenceSanctionsHit) {
+    ruleTrace.push("BLOCK_SANCTIONS_HIGH_CONFIDENCE_HIT");
+  }
+  if (hasInsolvency) {
+    ruleTrace.push("BLOCK_COMPANY_INSOLVENCY_FLAG");
+  }
+  if (companyRow !== null && companyRow.companyStatus !== "active") {
+    ruleTrace.push(`BLOCK_COMPANY_STATUS_NOT_ACTIVE:${companyRow.companyStatus}`);
+  }
+  if (hasModerateSanctionsHit) {
+    ruleTrace.push("REVIEW_SANCTIONS_MODERATE_HIT");
+  }
+  if (!companyFoundInSnapshot) {
+    ruleTrace.push("REVIEW_COMPANY_NOT_FOUND_IN_SNAPSHOT");
+  }
+
+  let decision: "PASS" | "REVIEW" | "BLOCK";
+  if (hasHighConfidenceSanctionsHit || hasInsolvency || hasNonActiveStatus) {
+    decision = "BLOCK";
+  } else if (hasModerateSanctionsHit || !companyFoundInSnapshot) {
+    decision = "REVIEW";
+  } else {
+    decision = "PASS";
+    ruleTrace.push("PASS_ACTIVE_COMPANY_NO_INSOLVENCY_NO_SANCTIONS_HITS");
+  }
+
+  return {
+    decision,
+    companyRecord: companyRow !== null ? toComplianceCompanyRecord(companyRow) : null,
+    companyFoundInSnapshot,
+    sanctionsHits,
+    ruleTrace,
+    snapshotSha256: store.getMetadata().sqliteSha256,
+  };
+}

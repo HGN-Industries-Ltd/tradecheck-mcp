@@ -1,0 +1,853 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, Field
+
+from .circuit_breakers import validate_http_client_policy
+from .snapshot_builder import (
+    _gpdo_statutory_rules,
+    _openapi_31_schema_pack,
+    _ukcore_fhir_r4_rules,
+    normalize_entity_text,
+)
+
+UK_TRADE_TARIFF_URL_TEMPLATE = "https://www.trade-tariff.service.gov.uk/api/v2/commodities/{code}"
+USITC_HTS_URL_TEMPLATE = "https://hts.usitc.gov/reststop/search?keyword={code}"
+UK_FCDO_SANCTIONS_URL = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv"
+US_OFAC_SDN_URL = "https://www.treasury.gov/ofac/downloads/sdn.csv"
+US_OFAC_ALT_URL = "https://www.treasury.gov/ofac/downloads/alt.csv"
+
+DEFAULT_UK_COMMODITY_CODES: tuple[str, ...] = (
+    "3209100000",
+    "8517130000",
+    "6109100010",
+    "7606129225",
+)
+DEFAULT_US_HTS_CODES: tuple[str, ...] = (
+    "8517.13.00.00",
+    "7606.12.30.30",
+    "6109.10.00.12",
+    "3209.10.00.00",
+)
+
+DEFAULT_US_TRADE_REMEDIES: tuple[tuple[Any, ...], ...] = (
+    (
+        "SEC301_LIST3_CN_7606",
+        "SECTION_301_LIST_3",
+        "CN",
+        25.0,
+        "7606",
+        "USTR Section 301 List 3 (9903.88.03)",
+    ),
+    (
+        "SEC301_LIST3_CN_3209",
+        "SECTION_301_LIST_3",
+        "CN",
+        25.0,
+        "3209",
+        "USTR Section 301 List 3 (9903.88.03)",
+    ),
+    (
+        "SEC301_LIST4A_CN_6109",
+        "SECTION_301_LIST_4A",
+        "CN",
+        7.5,
+        "6109",
+        "USTR Section 301 List 4A (9903.88.15)",
+    ),
+    (
+        "SEC232_ALUM_ALL_7606",
+        "SECTION_232_ALUMINUM",
+        "*",
+        10.0,
+        "7606",
+        "Proclamation 9704 Section 232 Aluminum (9903.85.01)",
+    ),
+)
+
+DEFAULT_UK_COMPANIES: tuple[tuple[Any, ...], ...] = (
+    (
+        "00445790",
+        "TESCO PLC",
+        normalize_entity_text("TESCO PLC"),
+        "active",
+        "plc",
+        "1947-11-27",
+        json.dumps(["47110"]),
+        0,
+    ),
+    (
+        "02091316",
+        "VODAFONE GROUP PUBLIC LIMITED COMPANY",
+        normalize_entity_text("VODAFONE GROUP PUBLIC LIMITED COMPANY"),
+        "active",
+        "plc",
+        "1984-07-17",
+        json.dumps(["61200", "64209"]),
+        0,
+    ),
+)
+
+_REQUIRED_FCDO_BASE_HEADERS = frozenset({"Unique ID", "Name 6", "Regime Name"})
+_FCDO_TYPE_HEADERS = frozenset({"Designation Type", "Type"})
+_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+
+PackName = Literal["tariff", "sanctions", "validate", "planning", "snapshot_schema"]
+DriftStatus = Literal["NO_DRIFT", "DATA_REFRESH_READY", "SCHEMA_DRIFT_DETECTED"]
+
+
+class UpstreamFetchError(RuntimeError):
+    """Raised when an upstream endpoint fails with a non-2xx HTTP status outside 400/401/403."""
+
+
+class SchemaDriftDetail(BaseModel, frozen=True):
+    pack_id: PackName
+    source: str
+    error_signature: str
+    sample_payload_excerpt: str
+
+
+class SchemaDriftError(RuntimeError):
+    def __init__(self, detail: SchemaDriftDetail) -> None:
+        super().__init__(f"[{detail.source}] {detail.error_signature}")
+        self.detail = detail
+
+
+class UpstreamDriftReport(BaseModel, frozen=True):
+    status: DriftStatus
+    drifts: tuple[SchemaDriftDetail, ...] = ()
+    source_digests: dict[str, str] = Field(default_factory=dict)
+    production_payload: dict[str, Any] | None = None
+
+
+def create_strict_http_client(timeout_seconds: float = 30.0) -> httpx.Client:
+    validate_http_client_policy(0)
+    return httpx.Client(
+        transport=httpx.HTTPTransport(retries=0),
+        timeout=timeout_seconds,
+        follow_redirects=True,
+    )
+
+
+def _strict_get(client: httpx.Client, url: str) -> httpx.Response:
+    validate_http_client_policy(0)
+    resp = client.get(url)
+    validate_http_client_policy(0, resp.status_code)
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise UpstreamFetchError(
+            f"Upstream GET {url} returned HTTP {resp.status_code}: {resp.text[:240]}"
+        )
+    return resp
+
+
+def _excerpt(raw: str, limit: int = 320) -> str:
+    return raw[:limit]
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _parse_rate_percent(raw_rate: Any, *, source: str, raw_excerpt: str, pack_id: PackName) -> float:
+    if isinstance(raw_rate, int | float):
+        return float(raw_rate)
+    if not isinstance(raw_rate, str):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id=pack_id,
+                source=source,
+                error_signature=f"Expected rate string or number, got {type(raw_rate).__name__}",
+                sample_payload_excerpt=raw_excerpt,
+            )
+        )
+    cleaned = raw_rate.strip()
+    if cleaned.lower() == "free":
+        return 0.0
+    match = _PERCENT_RE.search(cleaned)
+    if match:
+        return float(match.group(1))
+    raise SchemaDriftError(
+        SchemaDriftDetail(
+            pack_id=pack_id,
+            source=source,
+            error_signature=f"Unparseable duty rate expression: {cleaned!r}",
+            sample_payload_excerpt=raw_excerpt,
+        )
+    )
+
+
+def fetch_uk_trade_tariff(
+    commodity_codes: Sequence[str],
+    client: httpx.Client,
+) -> tuple[list[tuple[Any, ...]], str]:
+    if not commodity_codes:
+        raise ValueError("commodity_codes must not be empty.")
+
+    rows: list[tuple[Any, ...]] = []
+    digest_hasher = hashlib.sha256()
+
+    for code in commodity_codes:
+        url = UK_TRADE_TARIFF_URL_TEMPLATE.format(code=code)
+        resp = _strict_get(client, url)
+        raw_text = resp.text
+        digest_hasher.update(raw_text.encode("utf-8"))
+
+        try:
+            payload = resp.json()
+        except json.JSONDecodeError as exc:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="uk_trade_tariff",
+                    error_signature=f"Invalid JSON from UK Trade Tariff API: {exc.msg}",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            ) from exc
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        attributes = data.get("attributes") if isinstance(data, dict) else None
+        if not isinstance(attributes, dict):
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="uk_trade_tariff",
+                    error_signature="Missing required 'data.attributes' object in UK Trade Tariff response",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+
+        nomenclature_id = attributes.get("goods_nomenclature_item_id")
+        description = attributes.get("description")
+        if not isinstance(nomenclature_id, str) or not nomenclature_id.strip():
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="uk_trade_tariff",
+                    error_signature="Missing required 'data.attributes.goods_nomenclature_item_id'",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+        if not isinstance(description, str) or not description.strip():
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="uk_trade_tariff",
+                    error_signature="Missing required 'data.attributes.description'",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+
+        included = payload.get("included")
+        if not isinstance(included, list):
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="uk_trade_tariff",
+                    error_signature="Missing required top-level 'included' array in UK Trade Tariff response",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+
+        third_country_duty: float | None = None
+        vat_rate: float | None = None
+        preferential_rates: dict[str, float] = {}
+
+        duty_expr_by_id: dict[str, dict[str, Any]] = {}
+        geo_area_by_id: dict[str, str] = {}
+        for item in included:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            item_id = str(item.get("id", ""))
+            item_attrs = item.get("attributes")
+            if not isinstance(item_attrs, dict):
+                continue
+            if item_type == "duty_expression":
+                duty_expr_by_id[item_id] = item_attrs
+                expr_kind = str(item_attrs.get("measure_type", "")).strip().lower()
+                base_expr = item_attrs.get("base")
+                if not expr_kind or base_expr is None or (isinstance(base_expr, str) and not base_expr.strip()):
+                    continue
+                parsed_pct = _parse_rate_percent(
+                    base_expr,
+                    source="uk_trade_tariff",
+                    raw_excerpt=_excerpt(raw_text),
+                    pack_id="tariff",
+                )
+                if expr_kind == "third_country_duty":
+                    third_country_duty = parsed_pct
+                elif expr_kind == "vat":
+                    vat_rate = parsed_pct
+                elif expr_kind.startswith("preferential:"):
+                    geo_code = expr_kind.split(":", 1)[1].upper()
+                    if geo_code:
+                        preferential_rates[geo_code] = parsed_pct
+            elif item_type == "geographical_area":
+                geo_id = str(item_attrs.get("id") or item_id).strip().upper()
+                if geo_id:
+                    geo_area_by_id[item_id] = geo_id
+
+        # Follow HMRC JSON:API measure -> duty_expression relationships (103=MFN, 305=VAT, 142=Pref).
+        for item in included:
+            if not isinstance(item, dict) or item.get("type") != "measure":
+                continue
+            rels = item.get("relationships")
+            if not isinstance(rels, dict):
+                continue
+            mt_data = (rels.get("measure_type") or {}).get("data")
+            de_data = (rels.get("duty_expression") or {}).get("data")
+            if not isinstance(mt_data, dict) or not isinstance(de_data, dict):
+                continue
+            mt_id = str(mt_data.get("id", ""))
+            de_attrs = duty_expr_by_id.get(str(de_data.get("id", "")))
+            if not de_attrs:
+                continue
+            base_expr = de_attrs.get("base")
+            if base_expr is None or (isinstance(base_expr, str) and not base_expr.strip()):
+                continue
+            if mt_id == "103" and third_country_duty is None:
+                third_country_duty = _parse_rate_percent(
+                    base_expr,
+                    source="uk_trade_tariff",
+                    raw_excerpt=_excerpt(raw_text),
+                    pack_id="tariff",
+                )
+            elif mt_id == "305" and vat_rate is None:
+                vat_rate = _parse_rate_percent(
+                    base_expr,
+                    source="uk_trade_tariff",
+                    raw_excerpt=_excerpt(raw_text),
+                    pack_id="tariff",
+                )
+            elif mt_id == "142":
+                geo_data = (rels.get("geographical_area") or {}).get("data")
+                geo_key = geo_area_by_id.get(str(geo_data.get("id", ""))) if isinstance(geo_data, dict) else None
+                if geo_key and geo_key not in preferential_rates:
+                    try:
+                        preferential_rates[geo_key] = _parse_rate_percent(
+                            base_expr,
+                            source="uk_trade_tariff",
+                            raw_excerpt=_excerpt(raw_text),
+                            pack_id="tariff",
+                        )
+                    except SchemaDriftError:
+                        continue
+
+        if third_country_duty is None:
+            raw_basic = attributes.get("basic_duty_rate")
+            if raw_basic is None:
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="tariff",
+                        source="uk_trade_tariff",
+                        error_signature="Missing third-country duty expression or 'basic_duty_rate'",
+                        sample_payload_excerpt=_excerpt(raw_text),
+                    )
+                )
+            third_country_duty = _parse_rate_percent(
+                raw_basic,
+                source="uk_trade_tariff",
+                raw_excerpt=_excerpt(raw_text),
+                pack_id="tariff",
+            )
+
+        if vat_rate is None:
+            raw_vat = attributes.get("vat_rate_pct")
+            if raw_vat is None:
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="tariff",
+                        source="uk_trade_tariff",
+                        error_signature="Missing VAT duty expression or 'vat_rate_pct'",
+                        sample_payload_excerpt=_excerpt(raw_text),
+                    )
+                )
+            vat_rate = _parse_rate_percent(
+                raw_vat,
+                source="uk_trade_tariff",
+                raw_excerpt=_excerpt(raw_text),
+                pack_id="tariff",
+            )
+
+        effective_from = str(attributes.get("validity_start_date") or "2026-01-01")[:10]
+        supplementary_unit = attributes.get("supplementary_unit")
+        rows.append(
+            (
+                nomenclature_id.strip(),
+                description.strip(),
+                third_country_duty,
+                None,
+                vat_rate,
+                json.dumps(preferential_rates, sort_keys=True),
+                str(supplementary_unit).strip() if supplementary_unit else None,
+                effective_from,
+            )
+        )
+
+    return rows, digest_hasher.hexdigest()
+
+
+def fetch_usitc_hts(
+    hts_codes: Sequence[str],
+    client: httpx.Client,
+) -> tuple[list[tuple[Any, ...]], str]:
+    if not hts_codes:
+        raise ValueError("hts_codes must not be empty.")
+
+    rows: list[tuple[Any, ...]] = []
+    digest_hasher = hashlib.sha256()
+
+    for code in hts_codes:
+        url = USITC_HTS_URL_TEMPLATE.format(code=code)
+        resp = _strict_get(client, url)
+        raw_text = resp.text
+        digest_hasher.update(raw_text.encode("utf-8"))
+
+        try:
+            payload = resp.json()
+        except json.JSONDecodeError as exc:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="usitc_hts",
+                    error_signature=f"Invalid JSON from USITC HTS REST API: {exc.msg}",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            ) from exc
+
+        # Fall back to 8-digit parent subheading when 10-digit suffix inherits parent duty rates.
+        parent_code = code[:10] if len(code) > 10 and code.count(".") >= 3 else None
+        if isinstance(payload, list) and (
+            not payload
+            or (
+                isinstance(payload[0], dict)
+                and isinstance(payload[0].get("general"), str)
+                and not payload[0]["general"].strip()
+            )
+        ) and parent_code:
+            parent_resp = _strict_get(client, USITC_HTS_URL_TEMPLATE.format(code=parent_code))
+            parent_text = parent_resp.text
+            digest_hasher.update(parent_text.encode("utf-8"))
+            parent_payload = parent_resp.json()
+            if isinstance(parent_payload, list) and parent_payload and isinstance(parent_payload[0], dict):
+                base_rec = next(
+                    (it for it in parent_payload if isinstance(it, dict) and it.get("htsno") == parent_code),
+                    parent_payload[0],
+                )
+                child_desc = (
+                    payload[0].get("description")
+                    if payload and isinstance(payload[0], dict) and payload[0].get("description")
+                    else base_rec.get("description", "")
+                )
+                payload = [{**base_rec, "htsno": code, "description": child_desc}]
+                raw_text = parent_text
+
+        record: Any
+        if isinstance(payload, list):
+            if not payload or not isinstance(payload[0], dict):
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="tariff",
+                        source="usitc_hts",
+                        error_signature="USITC HTS response list is empty or malformed",
+                        sample_payload_excerpt=_excerpt(raw_text),
+                    )
+                )
+            record = next(
+                (item for item in payload if isinstance(item, dict) and item.get("htsno") == code),
+                payload[0],
+            )
+        elif isinstance(payload, dict):
+            record = payload
+        else:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="usitc_hts",
+                    error_signature=f"Unexpected USITC HTS top-level type: {type(payload).__name__}",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+
+        for required_key in ("htsno", "description", "general"):
+            if required_key not in record or not isinstance(record[required_key], str):
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="tariff",
+                        source="usitc_hts",
+                        error_signature=f"Missing required USITC HTS field '{required_key}'",
+                        sample_payload_excerpt=_excerpt(raw_text),
+                    )
+                )
+
+        general_pct = _parse_rate_percent(
+            record["general"],
+            source="usitc_hts",
+            raw_excerpt=_excerpt(raw_text),
+            pack_id="tariff",
+        )
+        col2_pct: float | None = None
+        if isinstance(record.get("other"), str) and record["other"].strip():
+            col2_pct = _parse_rate_percent(
+                record["other"],
+                source="usitc_hts",
+                raw_excerpt=_excerpt(raw_text),
+                pack_id="tariff",
+            )
+
+        special_rates: dict[str, float] = {}
+        raw_special = record.get("special")
+        if isinstance(raw_special, str) and "free" in raw_special.lower():
+            paren_start = raw_special.find("(")
+            paren_end = raw_special.find(")")
+            if paren_start != -1 and paren_end > paren_start:
+                for token in raw_special[paren_start + 1 : paren_end].split(","):
+                    cleaned = token.strip().upper()
+                    if cleaned:
+                        special_rates[cleaned] = 0.0
+
+        units = record.get("units")
+        unit_of_qty: str | None = None
+        if isinstance(units, list) and units:
+            unit_of_qty = str(units[0]).strip() or None
+        elif isinstance(units, str) and units.strip():
+            unit_of_qty = units.strip()
+
+        rows.append(
+            (
+                record["htsno"].strip(),
+                record["description"].strip(),
+                general_pct,
+                None,
+                json.dumps(special_rates, sort_keys=True),
+                col2_pct,
+                unit_of_qty,
+                record.get("section_301_list"),
+                float(record.get("section_232_rate_pct", 0.0)),
+            )
+        )
+
+    return rows, digest_hasher.hexdigest()
+
+
+def _normalize_sanctions_entity_type(raw_type: str) -> str:
+    lowered = raw_type.strip().lower()
+    if "individual" in lowered:
+        return "INDIVIDUAL"
+    if "ship" in lowered or "vessel" in lowered:
+        return "VESSEL"
+    return "ENTITY"
+
+
+def fetch_uk_fcdo_sanctions(
+    client: httpx.Client,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], str]:
+    resp = _strict_get(client, UK_FCDO_SANCTIONS_URL)
+    raw_text = resp.text.lstrip("\ufeff")
+    digest = _sha256_text(raw_text)
+
+    lines = [line for line in raw_text.splitlines() if line.strip()]
+    if not lines:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="sanctions",
+                source="uk_fcdo_sanctions",
+                error_signature="Empty UK FCDO sanctions CSV response",
+                sample_payload_excerpt="",
+            )
+        )
+
+    # FCDO CSV files optionally start with a "Report Date,..." preamble line before column headers.
+    start_idx = 1 if lines[0].lower().startswith("report date") and len(lines) > 1 else 0
+    reader = csv.DictReader(io.StringIO("\n".join(lines[start_idx:])))
+    headers = set(reader.fieldnames or [])
+    missing = sorted(_REQUIRED_FCDO_BASE_HEADERS - headers)
+    if not (headers & _FCDO_TYPE_HEADERS):
+        missing.append("Designation Type|Type")
+    if missing:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="sanctions",
+                source="uk_fcdo_sanctions",
+                error_signature=f"Missing required UK FCDO CSV columns: {', '.join(missing)}",
+                sample_payload_excerpt=_excerpt(raw_text),
+            )
+        )
+
+    entries_by_id: dict[str, tuple[Any, ...]] = {}
+    aliases: list[tuple[Any, ...]] = []
+
+    for row in reader:
+        unique_ref = (row.get("Unique ID") or "").strip()
+        surname_or_entity = (row.get("Name 6") or "").strip()
+        if not unique_ref or not surname_or_entity:
+            continue
+
+        given_name = (row.get("Name 1") or "").strip()
+        full_name = f"{given_name} {surname_or_entity}".strip() if given_name else surname_or_entity
+        entry_id = f"fcdo-{unique_ref}"
+        alias_type = (row.get("Name type") or row.get("Alias Type") or "").strip().lower()
+        is_primary = not alias_type or "primary" in alias_type
+        raw_entity_type = (row.get("Designation Type") or row.get("Type") or "").strip()
+        raw_country = (row.get("Address Country") or row.get("Country") or "").strip()
+
+        if is_primary or entry_id not in entries_by_id:
+            entries_by_id[entry_id] = (
+                entry_id,
+                "UK_FCDO",
+                unique_ref,
+                _normalize_sanctions_entity_type(raw_entity_type),
+                full_name,
+                normalize_entity_text(full_name),
+                (row.get("Regime Name") or "").strip(),
+                (row.get("Date Designated") or "").strip() or None,
+                raw_country or None,
+            )
+        if not is_primary:
+            aliases.append((entry_id, full_name, normalize_entity_text(full_name)))
+
+    if not entries_by_id:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="sanctions",
+                source="uk_fcdo_sanctions",
+                error_signature="Parsed zero valid entries from UK FCDO sanctions CSV",
+                sample_payload_excerpt=_excerpt(raw_text),
+            )
+        )
+
+    return list(entries_by_id.values()), aliases, digest
+
+
+def fetch_us_ofac_sdn(
+    client: httpx.Client,
+    *,
+    include_alt: bool = False,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], str]:
+    resp = _strict_get(client, US_OFAC_SDN_URL)
+    raw_text = resp.text.lstrip("\ufeff")
+    digest_hasher = hashlib.sha256(raw_text.encode("utf-8"))
+
+    entries: list[tuple[Any, ...]] = []
+    valid_ids: set[str] = set()
+    reader = csv.reader(io.StringIO(raw_text))
+
+    for row_idx, row in enumerate(reader):
+        if not row or (len(row) == 1 and row[0].strip() in {"", "\x1a"}):
+            continue
+        if len(row) < 12:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="sanctions",
+                    source="us_ofac_sdn",
+                    error_signature=f"OFAC SDN CSV row {row_idx} has {len(row)} columns; expected >= 12",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+        raw_ent_num = row[0].strip()
+        if row_idx == 0 and raw_ent_num.lower() == "ent_num":
+            continue
+        if not raw_ent_num.isdigit():
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="sanctions",
+                    source="us_ofac_sdn",
+                    error_signature=f"Non-numeric OFAC ent_num at row {row_idx}: {raw_ent_num!r}",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            )
+
+        primary_name = row[1].strip()
+        if not primary_name or primary_name == "-0-":
+            continue
+        sdn_type = row[2].strip()
+        program = row[3].strip()
+        entry_id = f"ofac-{raw_ent_num}"
+        valid_ids.add(entry_id)
+        entries.append(
+            (
+                entry_id,
+                "US_OFAC",
+                f"OFAC-{raw_ent_num}",
+                _normalize_sanctions_entity_type(sdn_type),
+                primary_name,
+                normalize_entity_text(primary_name),
+                "" if program == "-0-" else program,
+                None,
+                None,
+            )
+        )
+
+    if not entries:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="sanctions",
+                source="us_ofac_sdn",
+                error_signature="Parsed zero valid entries from US OFAC SDN CSV",
+                sample_payload_excerpt=_excerpt(raw_text),
+            )
+        )
+
+    aliases: list[tuple[Any, ...]] = []
+    if include_alt:
+        alt_resp = _strict_get(client, US_OFAC_ALT_URL)
+        alt_text = alt_resp.text.lstrip("\ufeff")
+        digest_hasher.update(alt_text.encode("utf-8"))
+        for row_idx, row in enumerate(csv.reader(io.StringIO(alt_text))):
+            if not row or (len(row) == 1 and row[0].strip() in {"", "\x1a"}):
+                continue
+            if len(row) < 4:
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="sanctions",
+                        source="us_ofac_sdn",
+                        error_signature=f"OFAC ALT CSV row {row_idx} has {len(row)} columns; expected >= 4",
+                        sample_payload_excerpt=_excerpt(alt_text),
+                    )
+                )
+            raw_ent_num = row[0].strip()
+            if row_idx == 0 and raw_ent_num.lower() == "ent_num":
+                continue
+            entry_id = f"ofac-{raw_ent_num}"
+            alias_name = row[3].strip()
+            if entry_id in valid_ids and alias_name and alias_name != "-0-":
+                aliases.append((entry_id, alias_name, normalize_entity_text(alias_name)))
+
+    return entries, aliases, digest_hasher.hexdigest()
+
+
+def load_openapi_and_ukcore_rules() -> dict[str, str]:
+    openapi_pack = _openapi_31_schema_pack()
+    ukcore_pack = _ukcore_fhir_r4_rules()
+    if "$schema" not in openapi_pack or "profiles" not in ukcore_pack:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="validate",
+                source="validation_rule_packs",
+                error_signature="Bundled OpenAPI 3.1 or NHS UK Core R4 rules missing required keys",
+                sample_payload_excerpt=json.dumps(list(openapi_pack.keys())),
+            )
+        )
+    return {
+        "openapi_31": _sha256_text(json.dumps(openapi_pack, sort_keys=True)),
+        "ukcore_fhir_r4": _sha256_text(json.dumps(ukcore_pack, sort_keys=True)),
+    }
+
+
+def load_gpdo_statutory_rules() -> str:
+    rules = _gpdo_statutory_rules()
+    class_codes = {item[2] for item in rules}
+    if not {"CLASS_A", "CLASS_B", "CLASS_E"}.issubset(class_codes):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="planning",
+                source="gpdo_statutory_rules",
+                error_signature="Missing required GPDO 2015 classes (CLASS_A, CLASS_B, CLASS_E)",
+                sample_payload_excerpt=json.dumps(sorted(class_codes)),
+            )
+        )
+    return _sha256_text(json.dumps(rules, sort_keys=True))
+
+
+def collect_upstream_snapshot_data(
+    *,
+    client: httpx.Client | None = None,
+    uk_commodity_codes: Sequence[str] = DEFAULT_UK_COMMODITY_CODES,
+    us_hts_codes: Sequence[str] = DEFAULT_US_HTS_CODES,
+    include_ofac_alt: bool = False,
+    previous_digests: Mapping[str, str] | None = None,
+) -> UpstreamDriftReport:
+    owns_client = client is None
+    active_client = client if client is not None else create_strict_http_client()
+
+    drifts: list[SchemaDriftDetail] = []
+    source_digests: dict[str, str] = {}
+
+    uk_rows: list[tuple[Any, ...]] = []
+    us_rows: list[tuple[Any, ...]] = []
+    sanctions_rows: list[tuple[Any, ...]] = []
+    alias_rows: list[tuple[Any, ...]] = []
+
+    try:
+        try:
+            uk_rows, source_digests["uk_trade_tariff"] = fetch_uk_trade_tariff(
+                uk_commodity_codes, active_client
+            )
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            us_rows, source_digests["usitc_hts"] = fetch_usitc_hts(us_hts_codes, active_client)
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            fcdo_entries, fcdo_aliases, source_digests["uk_fcdo_sanctions"] = (
+                fetch_uk_fcdo_sanctions(active_client)
+            )
+            sanctions_rows.extend(fcdo_entries)
+            alias_rows.extend(fcdo_aliases)
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            ofac_entries, ofac_aliases, source_digests["us_ofac_sdn"] = fetch_us_ofac_sdn(
+                active_client, include_alt=include_ofac_alt
+            )
+            sanctions_rows.extend(ofac_entries)
+            alias_rows.extend(ofac_aliases)
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            source_digests.update(load_openapi_and_ukcore_rules())
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            source_digests["gpdo_statutory_rules"] = load_gpdo_statutory_rules()
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+    finally:
+        if owns_client:
+            active_client.close()
+
+    if drifts:
+        return UpstreamDriftReport(
+            status="SCHEMA_DRIFT_DETECTED",
+            drifts=tuple(drifts),
+            source_digests=source_digests,
+            production_payload=None,
+        )
+
+    if previous_digests is not None and dict(previous_digests) == source_digests:
+        return UpstreamDriftReport(
+            status="NO_DRIFT",
+            drifts=(),
+            source_digests=source_digests,
+            production_payload=None,
+        )
+
+    production_payload: dict[str, Any] = {
+        "uk_tariff_commodities": uk_rows,
+        "us_hts_commodities": us_rows,
+        "us_trade_remedies": list(DEFAULT_US_TRADE_REMEDIES),
+        "sanctions_entries": sanctions_rows,
+        "sanctions_aliases": alias_rows,
+        "uk_companies": list(DEFAULT_UK_COMPANIES),
+        "source_digests": source_digests,
+    }
+    return UpstreamDriftReport(
+        status="DATA_REFRESH_READY",
+        drifts=(),
+        source_digests=source_digests,
+        production_payload=production_payload,
+    )

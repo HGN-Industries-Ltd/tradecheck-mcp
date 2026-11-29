@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+dist
+coverage
+tests
+supervisor
+docs
+*.log
+*.md
+!public/llms.txt
+data/paidmcp_test_fixture.*
