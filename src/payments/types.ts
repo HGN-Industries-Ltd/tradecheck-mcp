@@ -1,0 +1,47 @@
+export type PaymentRail = "x402" | "stripe_mpp" | "mcp_marketplace_key";
+
+export type Http402Challenge =
+  | {
+      readonly rail: "x402";
+      readonly network: "base" | "solana";
+      readonly amountUsd: number;
+      readonly receiverAddress: string;
+    }
+  | {
+      readonly rail: "stripe_mpp";
+      readonly amountUsd: number;
+      readonly profileId: string;
+      readonly browserCheckoutUrl: string;
+    }
+  | {
+      readonly rail: "mcp_marketplace_key";
+      readonly headerName: "x-mcp-license-key";
+      readonly priceUsd: number;
+    };
+
+export type PaymentProof =
+  | {
+      readonly rail: "x402";
+      readonly signatureHeader: string;
+      readonly network: "base" | "solana";
+    }
+  | {
+      readonly rail: "stripe_mpp";
+      readonly sharedPaymentToken: string;
+    }
+  | {
+      readonly rail: "mcp_marketplace_key";
+      readonly licenseKey: string;
+    };
+
+export type VerificationOutcome =
+  | {
+      readonly ok: true;
+      readonly rail: PaymentRail;
+      readonly settlementId: string;
+    }
+  | {
+      readonly ok: false;
+      readonly rail: PaymentRail;
+      readonly reason: string;
+    };

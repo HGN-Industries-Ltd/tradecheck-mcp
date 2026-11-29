@@ -1,0 +1,16 @@
+# PaidMCP — Deterministic Agent Tooling Service
+
+> Status: Scaffolded. Lock exact niche, endpoints, pricing, and upstream sources during `/grill-me`.
+
+## Service Summary
+- **Niche:** `[TO_LOCK_IN_GRILL_ME]` (e.g., Multi-State Contractor License & Sanctions Cross-Check / Municipal Zoning Calculator / Harmonized Tariff Engine / OpenAPI-FHIR Validator)
+- **Execution Guarantee:** 100% deterministic, zero-LLM fast path with strict JSON input/output schemas.
+- **Payment Protocols:**
+  - `x402` (HTTP 402 USDC micropayments on Base / Solana)
+  - `Stripe MPP` (HTTP 402 Shared Payment Token + browser fallback Checkout)
+  - `MCP Marketplace` (API key / Stripe Connect licensing)
+
+## Endpoints (Planned)
+- `GET /health` — Unauthenticated liveness & schema version check
+- `POST /mcp` — Streamable HTTP MCP transport (`tools/list`, `tools/call`)
+- `GET /llms.txt` — Machine-readable discovery manifest for Stripe Directory & autonomous agents

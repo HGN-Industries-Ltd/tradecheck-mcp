@@ -1,0 +1,20 @@
+[project]
+name = "plane2-supervisor"
+version = "0.1.0"
+description = "Cloud Run Plane 2 self-healing supervisor circuit breakers (google-antigravity SDK)"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+agent = [
+    "google-antigravity>=0.1.24",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
