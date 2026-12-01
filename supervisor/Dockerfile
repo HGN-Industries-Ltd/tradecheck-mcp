@@ -28,6 +28,8 @@ COPY tsconfig.json vitest.config.ts ./
 COPY src /app/src
 COPY tests /app/tests
 COPY public /app/public
+COPY config /app/config
+COPY docs /app/docs
 COPY data/paidmcp_test_fixture.sqlite data/paidmcp_test_fixture.manifest.json /app/data/
 
 RUN printf 'node_modules/\n__pycache__/\n.pytest_cache/\n*.pyc\ndist/\ncoverage/\n' > /app/.gitignore \
