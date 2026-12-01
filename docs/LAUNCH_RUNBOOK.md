@@ -132,5 +132,5 @@ gcloud scheduler jobs create http paidmcp-daily-supervisor `
 4. **MCP Marketplace (85% Revenue Share):**
    - Register the server with `$29/mo` (1,500 calls/mo) subscription tier and tiered metered pricing (`$0.03` / `$0.06` / `$0.07`).
    - Connect Stripe Connect UK payouts and configure `MCP_MARKETPLACE_API_KEY` + `MCP_MARKETPLACE_VERIFY_URL`.
-5. **Cross-List on Agent Directories:**
-   - Submit canonical `POST https://api.paidmcp.dev/mcp` and `GET https://api.paidmcp.dev/llms.txt` to **Smithery**, **PulseMCP**, and **`mcp.so`**.
+5. **Cross-List on Active Agent Directories:**
+   - Submit canonical `POST https://api.paidmcp.dev/mcp` and `GET https://api.paidmcp.dev/llms.txt` to **PulseMCP**, **`mcp.so`**, and the **Official MCP Registry** (`registry.modelcontextprotocol.io`). *(Note: Smithery retired its proxy/CLI/accounts on Oct 31, 2026 and now operates solely as a curated non-proxied directory powered by Arcade.dev showing direct MCP URLs.)*
