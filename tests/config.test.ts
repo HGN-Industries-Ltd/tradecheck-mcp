@@ -28,6 +28,7 @@ describe("loadConfig", () => {
     const cfg = loadConfig({
       NODE_ENV: "production",
       HTTP_MAX_RETRIES: "0",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
       X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
     });
     expect(cfg.X402_NETWORK).toBe("base");
@@ -70,12 +71,100 @@ describe("loadConfig", () => {
     const fullStripe = loadConfig({
       NODE_ENV: "production",
       HTTP_MAX_RETRIES: "0",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
       STRIPE_SECRET_KEY: "sk_live_test",
       STRIPE_PROFILE_ID: "prof_123",
       MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
       STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_checkout",
     });
     expect(fullStripe.GCP_REGION).toBe("europe-west2");
+  });
+
+  it("requires HTTPS protocol for all public and payment verifier URLs in production", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+      })
+    ).toThrow(/PUBLIC_BASE_URL.*https/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "http://api.paidmcp.dev",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+      })
+    ).toThrow(/PUBLIC_BASE_URL.*https/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+        X402_FACILITATOR_URL: "http://facilitator.example",
+      })
+    ).toThrow(/X402_FACILITATOR_URL.*https/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+        STRIPE_SECRET_KEY: "sk_live_test",
+        STRIPE_PROFILE_ID: "prof_123",
+        MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+        STRIPE_CHECKOUT_URL: "http://buy.stripe.com/test_checkout",
+      })
+    ).toThrow(/STRIPE_CHECKOUT_URL.*https/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+        MCP_MARKETPLACE_API_KEY: "mkt_key_123",
+        MCP_MARKETPLACE_VERIFY_URL: "http://marketplace.example/verify",
+      })
+    ).toThrow(/MCP_MARKETPLACE_VERIFY_URL.*https/i);
+  });
+
+  it("rejects partial Stripe MPP or MCP Marketplace rail configurations in any environment", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        MCP_MARKETPLACE_API_KEY: "mkt_key_123",
+      })
+    ).toThrow(/MCP_MARKETPLACE_VERIFY_URL/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      })
+    ).toThrow(/MCP_MARKETPLACE_API_KEY/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        STRIPE_PROFILE_ID: "prof_123",
+      })
+    ).toThrow(/STRIPE_SECRET_KEY/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+        MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      })
+    ).toThrow(/STRIPE_SECRET_KEY/);
   });
 });
 

@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import tempfile
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -612,6 +614,17 @@ def _collect_row_counts(conn: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def _verify_sqlite_integrity(conn: sqlite3.Connection) -> None:
+    integrity_rows = conn.execute("PRAGMA integrity_check;").fetchall()
+    if integrity_rows != [("ok",)]:
+        raise RuntimeError(f"SQLite PRAGMA integrity_check failed: {integrity_rows!r}")
+    fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_violations:
+        raise RuntimeError(
+            f"SQLite PRAGMA foreign_key_check failed with {len(fk_violations)} violation(s): {fk_violations[:5]!r}"
+        )
+
+
 def build_snapshot(
     output_sqlite: Path,
     manifest_path: Path | None = None,
@@ -624,43 +637,70 @@ def build_snapshot(
         raise ValueError(f"Unsupported snapshot build mode: {mode}")
     if not SCHEMA_SQL_PATH.exists():
         raise FileNotFoundError(f"Missing SQLite schema DDL at {SCHEMA_SQL_PATH}")
+    if mode == "production" and production_payload is None:
+        raise ValueError(
+            "Production snapshot build requires verified upstream production_payload."
+        )
 
+    target_manifest = manifest_path or output_sqlite.with_suffix(".manifest.json")
     output_sqlite.parent.mkdir(parents=True, exist_ok=True)
-    if output_sqlite.exists():
-        output_sqlite.unlink()
+    target_manifest.parent.mkdir(parents=True, exist_ok=True)
 
     timestamp = built_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     schema_sql = SCHEMA_SQL_PATH.read_text(encoding="utf-8")
 
-    conn = sqlite3.connect(output_sqlite)
-    try:
-        conn.execute("PRAGMA journal_mode = DELETE;")
-        conn.executescript(schema_sql)
-        if mode == "fixture":
-            _seed_fixture_data(conn, timestamp)
-        else:
-            if production_payload is None:
-                raise ValueError(
-                    "Production snapshot build requires verified upstream production_payload."
-                )
-            _seed_production_data(conn, timestamp, production_payload)
-        conn.commit()
-        row_counts = _collect_row_counts(conn)
-        conn.execute("VACUUM;")
-    finally:
-        conn.close()
+    sqlite_fd, tmp_sqlite_str = tempfile.mkstemp(
+        prefix=f".{output_sqlite.name}.",
+        suffix=".tmp",
+        dir=output_sqlite.parent,
+    )
+    os.close(sqlite_fd)
+    tmp_sqlite = Path(tmp_sqlite_str)
+    tmp_manifest: Path | None = None
 
-    sqlite_sha256 = _compute_sha256(output_sqlite)
-    manifest = {
-        "schemaVersion": SNAPSHOT_SCHEMA_VERSION,
-        "builtAtUtc": timestamp,
-        "sqliteSha256": sqlite_sha256,
-        "rowCounts": row_counts,
-    }
-    target_manifest = manifest_path or output_sqlite.with_suffix(".manifest.json")
-    target_manifest.parent.mkdir(parents=True, exist_ok=True)
-    target_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest
+    try:
+        conn = sqlite3.connect(tmp_sqlite)
+        try:
+            conn.execute("PRAGMA journal_mode = DELETE;")
+            conn.executescript(schema_sql)
+            conn.execute("PRAGMA foreign_keys = ON;")
+            if mode == "fixture":
+                _seed_fixture_data(conn, timestamp)
+            else:
+                assert production_payload is not None
+                _seed_production_data(conn, timestamp, production_payload)
+            conn.commit()
+            conn.execute("VACUUM;")
+            _verify_sqlite_integrity(conn)
+            row_counts = _collect_row_counts(conn)
+        finally:
+            conn.close()
+
+        sqlite_sha256 = _compute_sha256(tmp_sqlite)
+        manifest = {
+            "schemaVersion": SNAPSHOT_SCHEMA_VERSION,
+            "builtAtUtc": timestamp,
+            "sqliteSha256": sqlite_sha256,
+            "rowCounts": row_counts,
+        }
+
+        manifest_fd, tmp_manifest_str = tempfile.mkstemp(
+            prefix=f".{target_manifest.name}.",
+            suffix=".tmp",
+            dir=target_manifest.parent,
+        )
+        os.close(manifest_fd)
+        tmp_manifest = Path(tmp_manifest_str)
+        tmp_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        os.replace(tmp_sqlite, output_sqlite)
+        os.replace(tmp_manifest, target_manifest)
+        return manifest
+    except BaseException:
+        tmp_sqlite.unlink(missing_ok=True)
+        if tmp_manifest is not None:
+            tmp_manifest.unlink(missing_ok=True)
+        raise
 
 
 def _seed_production_data(
@@ -675,9 +715,23 @@ def _seed_production_data(
     alias_rows = payload["sanctions_aliases"]
     company_rows = payload["uk_companies"]
 
-    if not uk_rows or not sanctions_rows:
+    if not uk_rows:
         raise ValueError(
-            "Production snapshot payload must include non-empty uk_tariff_commodities and sanctions_entries."
+            "Production snapshot payload must include non-empty uk_tariff_commodities."
+        )
+    if not us_rows:
+        raise ValueError(
+            "Production snapshot payload must include non-empty us_hts_commodities."
+        )
+    if not sanctions_rows:
+        raise ValueError(
+            "Production snapshot payload must include non-empty sanctions_entries."
+        )
+    sanctions_sources = {str(row[1]) for row in sanctions_rows if len(row) > 1}
+    missing_sources = sorted({"UK_FCDO", "US_OFAC"} - sanctions_sources)
+    if missing_sources:
+        raise ValueError(
+            f"Production snapshot sanctions_entries missing required sources: {', '.join(missing_sources)}."
         )
 
     conn.executemany(

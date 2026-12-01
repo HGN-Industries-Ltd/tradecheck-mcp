@@ -1,9 +1,20 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GcsSnapshotRefresher,
+  SnapshotRollbackError,
   type GcsSnapshotSource,
 } from "../../src/storage/gcs_sync.js";
 import {
@@ -11,10 +22,72 @@ import {
   SnapshotIntegrityError,
 } from "../../src/storage/snapshot_store.js";
 
+const nodeRequire = createRequire(import.meta.url);
+const { DatabaseSync } = nodeRequire("node:sqlite") as typeof import("node:sqlite");
+
 const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
 const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
-const ALT_DB = "data/paidmcp.sqlite";
-const ALT_MANIFEST = "data/snapshot_manifest.json";
+
+interface GeneratedSnapshot {
+  readonly sqlitePath: string;
+  readonly manifestPath: string;
+  readonly manifestText: string;
+  readonly sha256: string;
+  readonly builtAtUtc: string;
+}
+
+function createAlternateSnapshot(
+  dir: string,
+  suffix: string,
+  builtAtUtc: string
+): GeneratedSnapshot {
+  const sqlitePath = join(dir, `alt-${suffix}.sqlite`);
+  const manifestPath = join(dir, `alt-${suffix}.manifest.json`);
+  copyFileSync(FIXTURE_DB, sqlitePath);
+
+  const writer = new DatabaseSync(sqlitePath);
+  try {
+    writer
+      .prepare(
+        `INSERT INTO sanctions_entries
+         (id, source, unique_ref, entity_type, primary_name, normalized_name, regime, listed_on, country)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        `SAN-ALT-${suffix}`,
+        "US_OFAC",
+        `OFAC-ALT-${suffix}`,
+        "ENTITY",
+        `Alternate Snapshot Entity ${suffix}`,
+        `alternate snapshot entity ${suffix}`,
+        "TEST",
+        "2026-12-01",
+        "XX"
+      );
+  } finally {
+    writer.close();
+  }
+
+  const sha256 = createHash("sha256").update(readFileSync(sqlitePath)).digest("hex");
+  const baseManifest = JSON.parse(readFileSync(FIXTURE_MANIFEST, "utf8")) as {
+    schemaVersion: "1.0.0";
+    builtAtUtc: string;
+    sqliteSha256: string;
+    rowCounts: Record<string, number>;
+  };
+  const nextManifest = {
+    schemaVersion: baseManifest.schemaVersion,
+    builtAtUtc,
+    sqliteSha256: sha256,
+    rowCounts: {
+      ...baseManifest.rowCounts,
+      sanctions_entries: (baseManifest.rowCounts["sanctions_entries"] ?? 0) + 1,
+    },
+  };
+  const manifestText = JSON.stringify(nextManifest);
+  writeFileSync(manifestPath, manifestText, "utf8");
+  return { sqlitePath, manifestPath, manifestText, sha256, builtAtUtc };
+}
 
 describe("GcsSnapshotRefresher", () => {
   const dirs: string[] = [];
@@ -25,7 +98,7 @@ describe("GcsSnapshotRefresher", () => {
     }
   });
 
-  it("skips download when remote SHA-256 matches local active snapshot", async () => {
+  it("skips download when remote SHA-256 matches local active snapshot and uses snapshots/ prefix defaults", async () => {
     const dir = mkdtempSync(join(tmpdir(), "paidmcp-sync-noop-"));
     dirs.push(dir);
     const localDb = join(dir, "active.sqlite");
@@ -34,9 +107,10 @@ describe("GcsSnapshotRefresher", () => {
     copyFileSync(FIXTURE_MANIFEST, localManifest);
 
     const store = ReadOnlySnapshotStore.open(localDb, localManifest);
+    const downloadText = vi.fn(async () => readFileSync(FIXTURE_MANIFEST, "utf8"));
     const downloadToFile = vi.fn<GcsSnapshotSource["downloadToFile"]>();
     const source: GcsSnapshotSource = {
-      downloadText: vi.fn(async () => readFileSync(FIXTURE_MANIFEST, "utf8")),
+      downloadText,
       downloadToFile,
     };
 
@@ -49,27 +123,33 @@ describe("GcsSnapshotRefresher", () => {
       });
       const result = await refresher.syncOnce();
       expect(result.updated).toBe(false);
+      expect(downloadText).toHaveBeenCalledWith("snapshots/snapshot_manifest.json");
       expect(downloadToFile).not.toHaveBeenCalled();
     } finally {
       store.close();
     }
   });
 
-  it("swaps atomically on verified new SHA-256 and aborts safely without disrupting live store on corrupt download", async () => {
+  it("swaps atomically via immutable staging without overwriting live target files and aborts safely on corrupt download", async () => {
     const dir = mkdtempSync(join(tmpdir(), "paidmcp-sync-swap-"));
     dirs.push(dir);
+    const stagingDir = join(dir, "staging");
     const localDb = join(dir, "active.sqlite");
     const localManifest = join(dir, "active.manifest.json");
     copyFileSync(FIXTURE_DB, localDb);
     copyFileSync(FIXTURE_MANIFEST, localManifest);
+    const originalDbBytes = readFileSync(localDb);
+    const originalManifestText = readFileSync(localManifest, "utf8");
+
+    const alt1 = createAlternateSnapshot(dir, "v2", "2026-12-01T12:00:00Z");
+    const alt2 = createAlternateSnapshot(dir, "v3", "2026-12-02T12:00:00Z");
 
     const store = ReadOnlySnapshotStore.open(localDb, localManifest);
     const initialSha = store.getMetadata().sqliteSha256;
 
     try {
-      // Corrupt download must fail fast and preserve initial handle
       const badSource: GcsSnapshotSource = {
-        downloadText: vi.fn(async () => readFileSync(ALT_MANIFEST, "utf8")),
+        downloadText: vi.fn(async () => alt1.manifestText),
         downloadToFile: vi.fn(async (_obj, dest) => {
           writeFileSync(dest, "corrupted-bytes");
         }),
@@ -79,28 +159,160 @@ describe("GcsSnapshotRefresher", () => {
         store,
         targetSqlitePath: localDb,
         targetManifestPath: localManifest,
+        stagingDir,
       });
       await expect(badRefresher.syncOnce()).rejects.toThrow(SnapshotIntegrityError);
       expect(store.getMetadata().sqliteSha256).toBe(initialSha);
       expect(store.getUkCommodity("3209100000").vatRatePct).toBe(20);
+      expect(existsSync(stagingDir) ? readdirSync(stagingDir) : []).toEqual([]);
 
-      // Valid new snapshot swaps cleanly
-      const goodSource: GcsSnapshotSource = {
-        downloadText: vi.fn(async () => readFileSync(ALT_MANIFEST, "utf8")),
-        downloadToFile: vi.fn(async (_obj, dest) => {
-          copyFileSync(ALT_DB, dest);
-        }),
-      };
+      let activeCandidate = alt1;
+      const downloadText = vi.fn(async () => activeCandidate.manifestText);
+      const downloadToFile = vi.fn(async (_obj: string, dest: string) => {
+        copyFileSync(activeCandidate.sqlitePath, dest);
+      });
       const goodRefresher = new GcsSnapshotRefresher({
-        source: goodSource,
+        source: { downloadText, downloadToFile },
         store,
         targetSqlitePath: localDb,
         targetManifestPath: localManifest,
+        stagingDir,
       });
-      const swapped = await goodRefresher.syncOnce();
-      const expectedNewSha = (JSON.parse(readFileSync(ALT_MANIFEST, "utf8")) as { sqliteSha256: string }).sqliteSha256;
-      expect(swapped.activeSha256).toBe(expectedNewSha);
-      expect(store.getMetadata().sqliteSha256).toBe(expectedNewSha);
+
+      const swapped1 = await goodRefresher.syncOnce();
+      expect(downloadText).toHaveBeenCalledWith("snapshots/snapshot_manifest.json");
+      expect(downloadToFile).toHaveBeenCalledWith("snapshots/paidmcp_latest.sqlite", expect.any(String));
+      expect(swapped1.updated).toBe(true);
+      expect(swapped1.activeSha256).toBe(alt1.sha256);
+      expect(store.getMetadata().sqliteSha256).toBe(alt1.sha256);
+      expect(
+        store.listSanctionsEntries(["US_OFAC"], "ENTITY").some((e) => e.uniqueRef === "OFAC-ALT-v2")
+      ).toBe(true);
+
+      // Original container-baked target files must remain completely untouched
+      expect(readFileSync(localDb).equals(originalDbBytes)).toBe(true);
+      expect(readFileSync(localManifest, "utf8")).toBe(originalManifestText);
+      const stagedAfterFirst = readdirSync(stagingDir);
+      expect(stagedAfterFirst).toHaveLength(1);
+
+      // Second swap cleans up previous staged directory and still leaves original target untouched
+      activeCandidate = alt2;
+      const swapped2 = await goodRefresher.syncOnce();
+      expect(swapped2.updated).toBe(true);
+      expect(swapped2.activeSha256).toBe(alt2.sha256);
+      expect(store.getMetadata().sqliteSha256).toBe(alt2.sha256);
+      const stagedAfterSecond = readdirSync(stagingDir);
+      expect(stagedAfterSecond).toHaveLength(1);
+      expect(stagedAfterSecond[0]).not.toBe(stagedAfterFirst[0]);
+      expect(existsSync(localDb)).toBe(true);
+      expect(readFileSync(localDb).equals(originalDbBytes)).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("rejects monotonic rollback when remote builtAtUtc is strictly older than active snapshot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-sync-rollback-"));
+    dirs.push(dir);
+    const localDb = join(dir, "active.sqlite");
+    const localManifest = join(dir, "active.manifest.json");
+    copyFileSync(FIXTURE_DB, localDb);
+    copyFileSync(FIXTURE_MANIFEST, localManifest);
+
+    const olderSnapshot = createAlternateSnapshot(dir, "older", "2025-01-01T00:00:00Z");
+
+    const store = ReadOnlySnapshotStore.open(localDb, localManifest);
+    const initialSha = store.getMetadata().sqliteSha256;
+    const downloadToFile = vi.fn<GcsSnapshotSource["downloadToFile"]>();
+
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText: vi.fn(async () => olderSnapshot.manifestText),
+          downloadToFile,
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+
+      await expect(refresher.syncOnce()).rejects.toThrow(SnapshotRollbackError);
+      expect(downloadToFile).not.toHaveBeenCalled();
+      expect(store.getMetadata().sqliteSha256).toBe(initialSha);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("coalesces overlapping concurrent syncOnce calls into a single in-flight sync", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-sync-concurrent-"));
+    dirs.push(dir);
+    const localDb = join(dir, "active.sqlite");
+    const localManifest = join(dir, "active.manifest.json");
+    copyFileSync(FIXTURE_DB, localDb);
+    copyFileSync(FIXTURE_MANIFEST, localManifest);
+
+    const alt = createAlternateSnapshot(dir, "conc", "2026-12-03T00:00:00Z");
+    const store = ReadOnlySnapshotStore.open(localDb, localManifest);
+
+    let releaseDownload!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+
+    const downloadText = vi.fn(async () => {
+      await downloadGate;
+      return alt.manifestText;
+    });
+    const downloadToFile = vi.fn(async (_obj: string, dest: string) => {
+      copyFileSync(alt.sqlitePath, dest);
+    });
+
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: { downloadText, downloadToFile },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+
+      const firstPromise = refresher.syncOnce();
+      const secondPromise = refresher.syncOnce();
+      releaseDownload();
+
+      const [firstResult, secondResult] = await Promise.all([firstPromise, secondPromise]);
+      expect(firstResult).toEqual({ updated: true, activeSha256: alt.sha256 });
+      expect(secondResult).toEqual({ updated: true, activeSha256: alt.sha256 });
+      expect(downloadText).toHaveBeenCalledTimes(1);
+      expect(downloadToFile).toHaveBeenCalledTimes(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("throws SnapshotIntegrityError on malformed remote manifest JSON", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-sync-badjson-"));
+    dirs.push(dir);
+    const localDb = join(dir, "active.sqlite");
+    const localManifest = join(dir, "active.manifest.json");
+    copyFileSync(FIXTURE_DB, localDb);
+    copyFileSync(FIXTURE_MANIFEST, localManifest);
+
+    const store = ReadOnlySnapshotStore.open(localDb, localManifest);
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText: vi.fn(async () => "{not-json"),
+          downloadToFile: vi.fn<GcsSnapshotSource["downloadToFile"]>(),
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+      await expect(refresher.syncOnce()).rejects.toThrow(SnapshotIntegrityError);
     } finally {
       store.close();
     }

@@ -110,6 +110,17 @@ const NumberMapSchema = z.record(z.string(), z.number());
 const StringArraySchema = z.array(z.string());
 const JsonObjectSchema = z.record(z.string(), z.unknown());
 
+const CORE_SNAPSHOT_TABLES = [
+  "uk_tariff_commodities",
+  "us_hts_commodities",
+  "us_trade_remedies",
+  "sanctions_entries",
+  "sanctions_aliases",
+  "uk_companies",
+  "validation_rule_packs",
+  "gpdo_statutory_rules",
+] as const;
+
 function computeFileSha256(filePath: string): string {
   const bytes = readFileSync(filePath);
   return createHash("sha256").update(bytes).digest("hex");
@@ -125,7 +136,17 @@ function loadVerifiedDatabase(
   if (!existsSync(manifestPath)) {
     throw new SnapshotIntegrityError(`Snapshot manifest not found at '${manifestPath}'.`);
   }
-  const rawManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SnapshotIntegrityError(
+      `Malformed snapshot manifest JSON at '${manifestPath}': ${detail}`
+    );
+  }
+
   const parsed = SnapshotManifestSchema.safeParse(rawManifest);
   if (!parsed.success) {
     throw new SnapshotIntegrityError(
@@ -139,15 +160,64 @@ function loadVerifiedDatabase(
     );
   }
 
-  const db = new DatabaseSync(sqlitePath, { readOnly: true });
-  // Ensure SQLite rejects any accidental DDL/DML writes at the engine layer.
-  db.exec("PRAGMA query_only = ON;");
-  return { db, manifest: parsed.data };
+  let db: DatabaseSyncType;
+  try {
+    db = new DatabaseSync(sqlitePath, { readOnly: true });
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SnapshotIntegrityError(`Failed to open SQLite snapshot '${sqlitePath}': ${detail}`);
+  }
+
+  try {
+    // Ensure SQLite rejects any accidental DDL/DML writes at the engine layer.
+    db.exec("PRAGMA query_only = ON;");
+
+    const quickCheckRow = db.prepare("PRAGMA quick_check(1)").get() as
+      | Record<string, unknown>
+      | undefined;
+    const quickCheckValue = quickCheckRow ? Object.values(quickCheckRow)[0] : undefined;
+    if (quickCheckValue !== "ok") {
+      throw new SnapshotIntegrityError(
+        `SQLite quick_check failed for '${sqlitePath}': ${String(quickCheckValue ?? "no result")}.`
+      );
+    }
+
+    for (const table of CORE_SNAPSHOT_TABLES) {
+      const expectedCount = parsed.data.rowCounts[table];
+      if (expectedCount === undefined) {
+        continue;
+      }
+      const countRow = db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as
+        | Record<string, unknown>
+        | undefined;
+      const actualCount = Number(countRow?.["count"]);
+      if (actualCount !== expectedCount) {
+        throw new SnapshotIntegrityError(
+          `Snapshot row count mismatch for '${table}': expected ${expectedCount}, got ${actualCount}.`
+        );
+      }
+    }
+
+    return { db, manifest: parsed.data };
+  } catch (err: unknown) {
+    db.close();
+    if (err instanceof SnapshotIntegrityError) {
+      throw err;
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SnapshotIntegrityError(
+      `SQLite snapshot integrity check failed for '${sqlitePath}': ${detail}`
+    );
+  }
 }
 
 export class ReadOnlySnapshotStore {
   private db: DatabaseSyncType;
   private manifest: SnapshotManifest;
+  private sanctionsCache: {
+    readonly snapshotSha256: string;
+    readonly entries: readonly SanctionsEntryRecord[];
+  } | null = null;
 
   private constructor(db: DatabaseSyncType, manifest: SnapshotManifest) {
     this.db = db;
@@ -164,6 +234,7 @@ export class ReadOnlySnapshotStore {
     const previous = this.db;
     this.db = next.db;
     this.manifest = next.manifest;
+    this.sanctionsCache = null;
     previous.close();
   }
 
@@ -172,6 +243,7 @@ export class ReadOnlySnapshotStore {
   }
 
   close(): void {
+    this.sanctionsCache = null;
     this.db.close();
   }
 
@@ -255,34 +327,48 @@ export class ReadOnlySnapshotStore {
       }));
   }
 
-  listSanctionsEntries(
-    sources: readonly ("UK_FCDO" | "US_OFAC")[],
-    entityType: "INDIVIDUAL" | "ENTITY" | "VESSEL" | "ANY"
-  ): readonly SanctionsEntryRecord[] {
-    const placeholders = sources.map(() => "?").join(", ");
-    const params: string[] = [...sources];
-    const typeClause = entityType === "ANY" ? "" : " AND entity_type = ?";
-    if (entityType !== "ANY") {
-      params.push(entityType);
+  private loadAllSanctionsEntries(): readonly SanctionsEntryRecord[] {
+    const snapshotSha256 = this.manifest.sqliteSha256;
+    if (this.sanctionsCache !== null && this.sanctionsCache.snapshotSha256 === snapshotSha256) {
+      return this.sanctionsCache.entries;
     }
 
-    const entries = this.db
+    const entryRows = this.db
       .prepare(
         `SELECT id, source, unique_ref, entity_type, primary_name, normalized_name,
                 regime, listed_on, country
          FROM sanctions_entries
-         WHERE source IN (${placeholders})${typeClause}
          ORDER BY id ASC`
       )
-      .all(...params) as Array<Record<string, unknown>>;
+      .all() as Array<Record<string, unknown>>;
 
-    const aliasStmt = this.db.prepare(
-      `SELECT alias_name, normalized_alias FROM sanctions_aliases WHERE entry_id = ? ORDER BY id ASC`
-    );
+    const aliasRows = this.db
+      .prepare(
+        `SELECT entry_id, alias_name, normalized_alias
+         FROM sanctions_aliases
+         ORDER BY entry_id ASC, id ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
 
-    return entries.map((row) => {
+    const aliasesByEntryId = new Map<
+      string,
+      Array<{ readonly aliasName: string; readonly normalizedAlias: string }>
+    >();
+    for (const aliasRow of aliasRows) {
+      const entryId = String(aliasRow["entry_id"]);
+      let list = aliasesByEntryId.get(entryId);
+      if (list === undefined) {
+        list = [];
+        aliasesByEntryId.set(entryId, list);
+      }
+      list.push({
+        aliasName: String(aliasRow["alias_name"]),
+        normalizedAlias: String(aliasRow["normalized_alias"]),
+      });
+    }
+
+    const entries: readonly SanctionsEntryRecord[] = entryRows.map((row) => {
       const id = String(row["id"]);
-      const aliasRows = aliasStmt.all(id) as Array<Record<string, unknown>>;
       return {
         id,
         source: String(row["source"]) as "UK_FCDO" | "US_OFAC",
@@ -293,12 +379,30 @@ export class ReadOnlySnapshotStore {
         regime: String(row["regime"]),
         listedOn: row["listed_on"] === null ? null : String(row["listed_on"]),
         country: row["country"] === null ? null : String(row["country"]),
-        aliases: aliasRows.map((aliasRow) => ({
-          aliasName: String(aliasRow["alias_name"]),
-          normalizedAlias: String(aliasRow["normalized_alias"]),
-        })),
+        aliases: aliasesByEntryId.get(id) ?? [],
       };
     });
+
+    this.sanctionsCache = { snapshotSha256, entries };
+    return entries;
+  }
+
+  listSanctionsEntries(
+    sources: readonly ("UK_FCDO" | "US_OFAC")[],
+    entityType: "INDIVIDUAL" | "ENTITY" | "VESSEL" | "ANY"
+  ): readonly SanctionsEntryRecord[] {
+    if (sources.length === 0) {
+      return [];
+    }
+    const allEntries = this.loadAllSanctionsEntries();
+    const sourceSet = new Set(sources);
+    if (entityType === "ANY" && sourceSet.has("UK_FCDO") && sourceSet.has("US_OFAC")) {
+      return allEntries;
+    }
+    return allEntries.filter(
+      (entry) =>
+        sourceSet.has(entry.source) && (entityType === "ANY" || entry.entityType === entityType)
+    );
   }
 
   getUkCompanyByNumber(companyNumber: string): UkCompanyRecord | null {

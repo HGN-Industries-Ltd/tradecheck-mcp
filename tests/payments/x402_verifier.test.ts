@@ -118,4 +118,112 @@ describe("x402 facilitator verifier & codec", () => {
     });
     expect(solReq.network).toContain("solana:");
   });
+
+  it("rejects empty/non-object/mismatched x402 payloads locally before contacting /verify", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const verifier = new X402FacilitatorVerifier({
+      facilitatorUrl: "https://x402.org/facilitator",
+      fetchImpl: fetchMock,
+    });
+
+    const invalidPayloads = [
+      "e30=", // {}
+      Buffer.from("[]").toString("base64"),
+      Buffer.from("null").toString("base64"),
+      Buffer.from('"string"').toString("base64"),
+      Buffer.from(JSON.stringify({ signature: "" })).toString("base64"),
+      Buffer.from(JSON.stringify({ payload: {} })).toString("base64"),
+      Buffer.from(JSON.stringify({ signature: "0xsig", network: "eip155:84532" })).toString("base64"),
+      Buffer.from(JSON.stringify({ signature: "0xsig", scheme: "upto" })).toString("base64"),
+    ];
+
+    for (const badHeader of invalidPayloads) {
+      const res = await verifier.verifyAndSettle(badHeader, requirement);
+      expect(res.outcome.ok).toBe(false);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects settlement network mismatches, replayed transactions, and aborts before /settle on client disconnect", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // Call 1: testnet network mismatch
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, transaction: "0xtestnet_tx", network: "eip155:84532" }),
+          { status: 200 }
+        )
+      )
+      // Call 2: legitimate settlement
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, transaction: "0xmainnet_tx_1", network: BASE_CAIP2_NETWORK }),
+          { status: 200 }
+        )
+      )
+      // Call 3: distinct signature returning replayed transaction ID
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, transaction: "0xmainnet_tx_1", network: BASE_CAIP2_NETWORK }),
+          { status: 200 }
+        )
+      );
+
+    const verifier = new X402FacilitatorVerifier({
+      facilitatorUrl: "https://x402.org/facilitator",
+      fetchImpl: fetchMock,
+    });
+
+    const sig1 = Buffer.from(JSON.stringify({ signature: "0xsig1" })).toString("base64");
+    const wrongNetwork = await verifier.verifyAndSettle(sig1, requirement);
+    expect(wrongNetwork.outcome.ok).toBe(false);
+    if (!wrongNetwork.outcome.ok) {
+      expect(wrongNetwork.outcome.reason).toMatch(/network/i);
+    }
+
+    const sig2 = Buffer.from(JSON.stringify({ signature: "0xsig2" })).toString("base64");
+    const firstValid = await verifier.verifyAndSettle(sig2, requirement);
+    expect(firstValid.outcome.ok).toBe(true);
+
+    // Same PAYMENT-SIGNATURE replayed immediately (rejected before hitting facilitator)
+    const replayedSameSig = await verifier.verifyAndSettle(sig2, requirement);
+    expect(replayedSameSig.outcome.ok).toBe(false);
+    if (!replayedSameSig.outcome.ok) {
+      expect(replayedSameSig.outcome.reason).toMatch(/replay/i);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Distinct PAYMENT-SIGNATURE whose facilitator returns the already-settled transaction ID
+    const sig3 = Buffer.from(JSON.stringify({ signature: "0xsig3" })).toString("base64");
+    const replayedTx = await verifier.verifyAndSettle(sig3, requirement);
+    expect(replayedTx.outcome.ok).toBe(false);
+    if (!replayedTx.outcome.ok) {
+      expect(replayedTx.outcome.reason).toMatch(/replay/i);
+    }
+
+    // Abort between /verify and /settle must prevent calling /settle
+    const controller = new AbortController();
+    const abortFetch = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/verify")) {
+        controller.abort(new Error("client_disconnected_mid_verify"));
+        return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ success: true, transaction: "0xshould_never_settle", network: BASE_CAIP2_NETWORK }),
+        { status: 200 }
+      );
+    });
+    const abortVerifier = new X402FacilitatorVerifier({
+      facilitatorUrl: "https://x402.org/facilitator",
+      fetchImpl: abortFetch,
+    });
+    const sig4 = Buffer.from(JSON.stringify({ signature: "0xsig4" })).toString("base64");
+    await expect(abortVerifier.verifyAndSettle(sig4, requirement, controller.signal)).rejects.toThrow(
+      /client_disconnected_mid_verify/
+    );
+    expect(abortFetch).toHaveBeenCalledTimes(1);
+  });
 });

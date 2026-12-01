@@ -139,3 +139,160 @@ def test_reset_workspace_clean_runs_git_checkout_and_fails_loudly(tmp_path: Path
 
     with pytest.raises(RuntimeError, match="git checkout -- . failed"):
         reset_workspace_clean(tmp_path, command_runner=fail_runner)
+
+
+def test_run_verification_gate_strips_secrets_and_keeps_safe_env_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_vars = {
+        "GITHUB_TOKEN": "ghp_secret_123",
+        "GEMINI_API_KEY": "gemini_secret_456",
+        "RESEND_API_KEY": "re_secret_789",
+        "SMTP_PASSWORD": "smtp_secret_password",
+        "SMTP_USERNAME": "smtp_secret_user",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/var/secrets/gcp.json",
+        "STRIPE_SECRET_KEY": "sk_live_secret",
+    }
+    for key, val in secret_vars.items():
+        monkeypatch.setenv(key, val)
+    monkeypatch.setenv("NODE_ENV", "test")
+
+    candidate_sqlite = tmp_path / "candidate.sqlite"
+    candidate_sqlite.write_bytes(b"sqlite")
+
+    observed_envs: list[Mapping[str, str] | None] = []
+
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        observed_envs.append(env)
+        return _completed(cmd, returncode=0, stdout="")
+
+    result = run_verification_gate(tmp_path, candidate_sqlite, command_runner=runner)
+    assert result.passed is True
+    gate_env = observed_envs[2]
+    assert gate_env is not None
+    for secret_key in secret_vars:
+        assert secret_key not in gate_env
+    assert gate_env.get("NODE_ENV") == "test"
+    assert gate_env["SNAPSHOT_SQLITE_PATH"] == str(candidate_sqlite)
+
+
+def test_default_command_runner_enforces_timeout_and_bounds_output(tmp_path: Path) -> None:
+    import sys
+
+    from supervisor.verification_gate import _default_command_runner
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _default_command_runner(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            tmp_path,
+            None,
+            timeout_seconds=0.3,
+        )
+
+    noisy = _default_command_runner(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write('A' * 120000); sys.stderr.write('B' * 120000)",
+        ],
+        tmp_path,
+        None,
+        timeout_seconds=10.0,
+        max_output_bytes=4096,
+    )
+    assert noisy.returncode == 0
+    assert len(noisy.stdout.encode("utf-8")) <= 4300
+    assert len(noisy.stderr.encode("utf-8")) <= 4300
+    assert "truncated" in noisy.stdout.lower()
+    assert "truncated" in noisy.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "protected_path",
+    [
+        "package.json",
+        "package-lock.json",
+        "vitest.config.ts",
+        "tsconfig.json",
+        "conftest.py",
+        "supervisor/conftest.py",
+        "supervisor/pyproject.toml",
+        "pytest.ini",
+        "src/packs/tariff/engine.spec.ts",
+        "src/packs/tariff/engine.spec.tsx",
+        "supervisor/custom_test.py",
+        "Dockerfile",
+        "supervisor/Dockerfile",
+        "supervisor/verification_gate.py",
+    ],
+)
+def test_assert_tests_immutable_protects_configs_specs_and_gate_code(
+    tmp_path: Path,
+    protected_path: str,
+) -> None:
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "status"]:
+            return _completed(cmd, stdout=f" M {protected_path}\n")
+        return _completed(cmd, stdout="")
+
+    with pytest.raises(TestImmutabilityViolationError, match="Test immutability violated"):
+        assert_tests_immutable(tmp_path, command_runner=runner)
+
+
+def test_assert_tests_immutable_catches_committed_edits_and_nul_porcelain(tmp_path: Path) -> None:
+    observed_cmds: list[list[str]] = []
+
+    def mock_runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        observed_cmds.append(list(cmd))
+        if cmd[:2] == ["git", "status"]:
+            return _completed(cmd, stdout="")
+        if "abcdef1" in cmd or "abcdef1..HEAD" in cmd:
+            return _completed(cmd, stdout="tests/config.test.ts\n")
+        return _completed(cmd, stdout="")
+
+    with pytest.raises(TestImmutabilityViolationError, match="tests/config.test.ts"):
+        assert_tests_immutable(tmp_path, baseline_sha="abcdef1", command_runner=mock_runner)
+    assert observed_cmds[0] == ["git", "status", "--porcelain", "--untracked-files=all", "-z"]
+
+    def rename_nul_runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "status"]:
+            return _completed(cmd, stdout="R  src/moved.ts\x00tests/original.test.ts\x00")
+        return _completed(cmd, stdout="")
+
+    with pytest.raises(TestImmutabilityViolationError, match="tests/original.test.ts"):
+        assert_tests_immutable(tmp_path, baseline_sha="abcdef1", command_runner=rename_nul_runner)
+
+
+def test_real_git_repo_baseline_sha_immutability_and_reset_clean(tmp_path: Path) -> None:
+    from supervisor.verification_gate import get_git_head_sha
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True)
+
+    git("init")
+    git("config", "user.email", "ci@paidmcp.dev")
+    git("config", "user.name", "PaidMCP CI")
+    (tmp_path / "tests").mkdir()
+    test_file = tmp_path / "tests" / "sample.test.ts"
+    test_file.write_text("expect(1).toBe(1);\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "baseline")
+
+    baseline_sha = get_git_head_sha(tmp_path)
+    assert len(baseline_sha) == 40
+
+    # Agent edits a test file and commits it so working tree looks clean
+    test_file.write_text("expect(1).toBe(2);\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "sneaky commit")
+    untracked_file = tmp_path / "untracked_poison.txt"
+    untracked_file.write_text("junk", encoding="utf-8")
+
+    with pytest.raises(TestImmutabilityViolationError, match="tests/sample.test.ts"):
+        assert_tests_immutable(tmp_path, baseline_sha=baseline_sha)
+
+    reset_workspace_clean(tmp_path, baseline_sha=baseline_sha)
+    assert get_git_head_sha(tmp_path) == baseline_sha
+    assert not untracked_file.exists()
+    assert test_file.read_text(encoding="utf-8") == "expect(1).toBe(1);\n"

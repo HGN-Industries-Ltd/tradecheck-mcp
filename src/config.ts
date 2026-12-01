@@ -49,6 +49,10 @@ function parseActivePacks(raw: string, ctx: z.RefinementCtx): readonly PackId[] 
   return resolved;
 }
 
+function isHttpsUrl(value: string): boolean {
+  return new URL(value).protocol === "https:";
+}
+
 const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -88,25 +92,55 @@ const EnvSchema = z
       });
     }
 
+    const hasAnyStripeMppSecret = Boolean(
+      data.STRIPE_SECRET_KEY || data.STRIPE_PROFILE_ID || data.MPP_SECRET_KEY
+    );
+    if (
+      hasAnyStripeMppSecret &&
+      (!data.STRIPE_SECRET_KEY ||
+        !data.STRIPE_PROFILE_ID ||
+        !data.MPP_SECRET_KEY ||
+        !data.STRIPE_CHECKOUT_URL)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["STRIPE_SECRET_KEY"],
+        message:
+          "Stripe MPP requires STRIPE_SECRET_KEY, STRIPE_PROFILE_ID, MPP_SECRET_KEY, and STRIPE_CHECKOUT_URL.",
+      });
+    }
+    if (data.MCP_MARKETPLACE_API_KEY && !data.MCP_MARKETPLACE_VERIFY_URL) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MCP_MARKETPLACE_VERIFY_URL"],
+        message:
+          "MCP Marketplace rail requires MCP_MARKETPLACE_VERIFY_URL when MCP_MARKETPLACE_API_KEY is set.",
+      });
+    }
+    if (data.MCP_MARKETPLACE_VERIFY_URL && !data.MCP_MARKETPLACE_API_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["MCP_MARKETPLACE_API_KEY"],
+        message:
+          "MCP Marketplace rail requires MCP_MARKETPLACE_API_KEY when MCP_MARKETPLACE_VERIFY_URL is set.",
+      });
+    }
+
     if (data.NODE_ENV === "production") {
-      if (
-        data.STRIPE_SECRET_KEY &&
-        (!data.STRIPE_PROFILE_ID || !data.MPP_SECRET_KEY || !data.STRIPE_CHECKOUT_URL)
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["STRIPE_SECRET_KEY"],
-          message:
-            "Production Stripe MPP requires STRIPE_SECRET_KEY, STRIPE_PROFILE_ID, MPP_SECRET_KEY, and STRIPE_CHECKOUT_URL.",
-        });
-      }
-      if (data.MCP_MARKETPLACE_API_KEY && !data.MCP_MARKETPLACE_VERIFY_URL) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["MCP_MARKETPLACE_VERIFY_URL"],
-          message:
-            "Production MCP Marketplace rail requires MCP_MARKETPLACE_VERIFY_URL when MCP_MARKETPLACE_API_KEY is set.",
-        });
+      const httpsFields: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["PUBLIC_BASE_URL", data.PUBLIC_BASE_URL],
+        ["X402_FACILITATOR_URL", data.X402_FACILITATOR_URL],
+        ["STRIPE_CHECKOUT_URL", data.STRIPE_CHECKOUT_URL],
+        ["MCP_MARKETPLACE_VERIFY_URL", data.MCP_MARKETPLACE_VERIFY_URL],
+      ];
+      for (const [field, urlValue] of httpsFields) {
+        if (urlValue !== undefined && !isHttpsUrl(urlValue)) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `Production ${field} must use the https:// protocol.`,
+          });
+        }
       }
 
       const hasX402 = Boolean(data.X402_RECEIVER_ADDRESS && data.X402_FACILITATOR_URL);

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +11,14 @@ import httpx
 from pydantic import BaseModel
 
 from .circuit_breakers import validate_http_client_policy
+
+
+def _compute_file_sha256(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 class PublishedSnapshotReceipt(BaseModel, frozen=True):
@@ -57,6 +67,12 @@ class GcsSnapshotPublisher:
         sqlite_sha256 = str(manifest.get("sqliteSha256", "")).strip()
         if len(sqlite_sha256) != 64:
             raise ValueError(f"Invalid sqliteSha256 in snapshot manifest: {sqlite_sha256!r}")
+        actual_sha256 = _compute_file_sha256(sqlite_path)
+        if actual_sha256 != sqlite_sha256.lower():
+            raise ValueError(
+                f"Candidate SQLite SHA-256 mismatch before publish: "
+                f"manifest={sqlite_sha256} actual={actual_sha256}"
+            )
 
         stamp = date_stamp or datetime.now(timezone.utc).strftime("%Y%m%d")
         dated_object = f"snapshots/paidmcp_{stamp}.sqlite"
@@ -64,11 +80,18 @@ class GcsSnapshotPublisher:
         manifest_object = "snapshots/snapshot_manifest.json"
 
         bucket = self._get_client().bucket(self.bucket_name)
-        bucket.blob(dated_object).upload_from_filename(
-            str(sqlite_path),
-            content_type="application/x-sqlite3",
-            retry=None,
-        )
+        dated_blob = bucket.blob(dated_object)
+        dated_kwargs: dict[str, Any] = {
+            "content_type": "application/x-sqlite3",
+            "retry": None,
+        }
+        upload_sig = inspect.signature(dated_blob.upload_from_filename)
+        if "if_generation_match" in upload_sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in upload_sig.parameters.values()
+        ):
+            dated_kwargs["if_generation_match"] = 0
+        dated_blob.upload_from_filename(str(sqlite_path), **dated_kwargs)
         bucket.blob(latest_object).upload_from_filename(
             str(sqlite_path),
             content_type="application/x-sqlite3",

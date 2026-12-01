@@ -7,6 +7,9 @@ import Ajv2020Import, {
 import addFormatsImport, { type FormatsPlugin } from "ajv-formats";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import {
+  MAX_POINTER_LENGTH,
+  MAX_TRAVERSAL_DEPTH,
+  MAX_VALIDATION_ISSUES,
   ValidateOpenApiOutputSchema,
   type ValidateOpenApiInput,
   type ValidateOpenApiOutput,
@@ -53,6 +56,70 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function escapePointerSegment(segment: string): string {
   return segment.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function truncatePointer(pointer: string): string {
+  return pointer.length > MAX_POINTER_LENGTH
+    ? `${pointer.slice(0, MAX_POINTER_LENGTH - 3)}...`
+    : pointer;
+}
+
+function appendPointerSegment(basePointer: string, segment: string): string {
+  if (basePointer.length >= MAX_POINTER_LENGTH) {
+    return basePointer.endsWith("...")
+      ? basePointer
+      : `${basePointer.slice(0, MAX_POINTER_LENGTH - 3)}...`;
+  }
+  const remaining = MAX_POINTER_LENGTH - basePointer.length;
+  const boundedSegment = segment.length > remaining ? segment.slice(0, remaining) : segment;
+  return truncatePointer(`${basePointer}/${escapePointerSegment(boundedSegment)}`);
+}
+
+interface BoundedIssueCollector {
+  add(issue: ValidationIssue): void;
+  isTruncated(): boolean;
+  finalize(): ValidationIssue[];
+}
+
+function createIssueCollector(): BoundedIssueCollector {
+  const issues: ValidationIssue[] = [];
+  let truncated = false;
+  let droppedError = false;
+
+  return {
+    add(issue: ValidationIssue): void {
+      const sanitized: ValidationIssue = {
+        ...issue,
+        pointer: truncatePointer(issue.pointer),
+      };
+      if (issues.length < MAX_VALIDATION_ISSUES) {
+        issues.push(sanitized);
+        return;
+      }
+      if (!truncated) {
+        truncated = true;
+        const displaced = issues[MAX_VALIDATION_ISSUES - 1];
+        if (displaced?.severity === "error") {
+          droppedError = true;
+        }
+      }
+      if (sanitized.severity === "error") {
+        droppedError = true;
+      }
+      issues[MAX_VALIDATION_ISSUES - 1] = {
+        pointer: "/",
+        severity: droppedError ? "error" : "warning",
+        ruleId: "openapi31.issues_truncated",
+        message: `Validation issue limit (${MAX_VALIDATION_ISSUES}) reached; additional issues were truncated.`,
+      };
+    },
+    isTruncated(): boolean {
+      return truncated;
+    },
+    finalize(): ValidationIssue[] {
+      return issues;
+    },
+  };
 }
 
 function decodePercentEncodedUtf8(segment: string): string {
@@ -136,10 +203,23 @@ function collectLocalRefIssues(
   root: Record<string, unknown>,
   node: unknown,
   pointer: string,
+  depth: number,
   visited: WeakSet<object>,
-  issues: ValidationIssue[]
+  collector: BoundedIssueCollector
 ): void {
+  if (collector.isTruncated()) {
+    return;
+  }
   if (typeof node !== "object" || node === null) {
+    return;
+  }
+  if (depth > MAX_TRAVERSAL_DEPTH) {
+    collector.add({
+      pointer: pointer === "" ? "/" : pointer,
+      severity: "error",
+      ruleId: "openapi31.max_traversal_depth_exceeded",
+      message: `Document nesting exceeded maximum traversal depth of ${MAX_TRAVERSAL_DEPTH}.`,
+    });
     return;
   }
   if (visited.has(node)) {
@@ -149,7 +229,17 @@ function collectLocalRefIssues(
 
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
-      collectLocalRefIssues(root, node[i], `${pointer}/${i}`, visited, issues);
+      if (collector.isTruncated()) {
+        return;
+      }
+      collectLocalRefIssues(
+        root,
+        node[i],
+        appendPointerSegment(pointer, String(i)),
+        depth + 1,
+        visited,
+        collector
+      );
     }
     return;
   }
@@ -158,8 +248,8 @@ function collectLocalRefIssues(
   const refValue = record["$ref"];
   if (typeof refValue === "string" && refValue.startsWith("#")) {
     if (!resolveLocalJsonPointer(root, refValue)) {
-      issues.push({
-        pointer: `${pointer}/$ref`,
+      collector.add({
+        pointer: appendPointerSegment(pointer, "$ref"),
         severity: "error",
         ruleId: "openapi31.unresolved_local_ref",
         message: `Unresolved local $ref pointer '${refValue}'.`,
@@ -168,15 +258,19 @@ function collectLocalRefIssues(
   }
 
   for (const [key, child] of Object.entries(record)) {
+    if (collector.isTruncated()) {
+      return;
+    }
     if (key === "$ref") {
       continue;
     }
     collectLocalRefIssues(
       root,
       child,
-      `${pointer}/${escapePointerSegment(key)}`,
+      appendPointerSegment(pointer, key),
+      depth + 1,
       visited,
-      issues
+      collector
     );
   }
 }
@@ -197,11 +291,12 @@ function collectOperations(document: Record<string, unknown>): OperationEntry[] 
       if (!isPlainRecord(pathItem)) {
         continue;
       }
+      const itemPointer = appendPointerSegment(`/${rootKey}`, itemKey);
       for (const method of HTTP_METHODS) {
         const op = pathItem[method];
         if (isPlainRecord(op)) {
           entries.push({
-            pointer: `/${rootKey}/${escapePointerSegment(itemKey)}/${method}`,
+            pointer: appendPointerSegment(itemPointer, method),
             operation: op,
           });
         }
@@ -215,7 +310,7 @@ function checkSecurityRequirements(
   securityList: unknown,
   pointer: string,
   declaredSchemes: ReadonlySet<string>,
-  issues: ValidationIssue[]
+  collector: BoundedIssueCollector
 ): void {
   if (!Array.isArray(securityList)) {
     return;
@@ -225,10 +320,11 @@ function checkSecurityRequirements(
     if (!isPlainRecord(requirement)) {
       continue;
     }
+    const reqPointer = appendPointerSegment(pointer, String(i));
     for (const schemeName of Object.keys(requirement)) {
       if (!declaredSchemes.has(schemeName)) {
-        issues.push({
-          pointer: `${pointer}/${i}/${escapePointerSegment(schemeName)}`,
+        collector.add({
+          pointer: appendPointerSegment(reqPointer, schemeName),
           severity: "error",
           ruleId: "openapi31.unknown_security_scheme",
           message: `Security requirement references undeclared securityScheme '${schemeName}'.`,
@@ -250,21 +346,24 @@ export class OpenApi31ValidatorEngine {
   validate(input: ValidateOpenApiInput): ValidateOpenApiOutput {
     const { validateSchema, snapshotSha256 } = this.getCompiledValidator();
     const document = input.document;
-    const issues: ValidationIssue[] = [];
+    const collector = createIssueCollector();
 
     const schemaOk = validateSchema(document);
     if (!schemaOk && validateSchema.errors) {
       for (const err of validateSchema.errors) {
-        issues.push({
+        collector.add({
           pointer: err.instancePath === "" ? "/" : err.instancePath,
           severity: "error",
           ruleId: `openapi31.schema.${err.keyword}`,
           message: formatAjvError(err),
         });
+        if (collector.isTruncated()) {
+          break;
+        }
       }
     }
 
-    collectLocalRefIssues(document, document, "", new WeakSet<object>(), issues);
+    collectLocalRefIssues(document, document, "", 0, new WeakSet<object>(), collector);
 
     const operations = collectOperations(document);
     const seenOperationIds = new Map<string, string>();
@@ -272,26 +371,28 @@ export class OpenApi31ValidatorEngine {
     for (const { pointer, operation } of operations) {
       const operationId = operation["operationId"];
       if (typeof operationId === "string" && operationId.length > 0) {
+        const opIdPointer = appendPointerSegment(pointer, "operationId");
         const firstPointer = seenOperationIds.get(operationId);
         if (firstPointer !== undefined) {
-          issues.push({
-            pointer: `${pointer}/operationId`,
+          collector.add({
+            pointer: opIdPointer,
             severity: "error",
             ruleId: "openapi31.duplicate_operation_id",
             message: `Duplicate operationId '${operationId}' (first declared at '${firstPointer}').`,
           });
         } else {
-          seenOperationIds.set(operationId, `${pointer}/operationId`);
+          seenOperationIds.set(operationId, opIdPointer);
         }
       }
 
       const responses = operation["responses"];
       if (isPlainRecord(responses)) {
         const statusCodes = Object.keys(responses);
+        const responsesPointer = appendPointerSegment(pointer, "responses");
         const has2xx = statusCodes.some((code) => TWO_XX_RESPONSE_RE.test(code));
         if (!has2xx) {
-          issues.push({
-            pointer: `${pointer}/responses`,
+          collector.add({
+            pointer: responsesPointer,
             severity: "error",
             ruleId: "openapi31.missing_2xx_response",
             message: "Operation must define at least one 2xx success response.",
@@ -302,8 +403,8 @@ export class OpenApi31ValidatorEngine {
           ERROR_OR_DEFAULT_RESPONSE_RE.test(code)
         );
         if (!hasErrorResponse) {
-          issues.push({
-            pointer: `${pointer}/responses`,
+          collector.add({
+            pointer: responsesPointer,
             severity: "warning",
             ruleId: "openapi31.missing_error_response",
             message: "Operation should define at least one 4xx, 5xx, or default error response.",
@@ -321,19 +422,19 @@ export class OpenApi31ValidatorEngine {
       securitySchemes !== null ? Object.keys(securitySchemes) : []
     );
 
-    checkSecurityRequirements(document["security"], "/security", declaredSchemes, issues);
+    checkSecurityRequirements(document["security"], "/security", declaredSchemes, collector);
     for (const { pointer, operation } of operations) {
       checkSecurityRequirements(
         operation["security"],
-        `${pointer}/security`,
+        appendPointerSegment(pointer, "security"),
         declaredSchemes,
-        issues
+        collector
       );
     }
 
     if (input.strictSecurity) {
       if (declaredSchemes.size === 0) {
-        issues.push({
+        collector.add({
           pointer: "/components/securitySchemes",
           severity: "error",
           ruleId: "openapi31.missing_security_schemes",
@@ -347,7 +448,7 @@ export class OpenApi31ValidatorEngine {
 
       if (!hasGlobalSecurity) {
         if (operations.length === 0) {
-          issues.push({
+          collector.add({
             pointer: "/security",
             severity: "error",
             ruleId: "openapi31.missing_global_security",
@@ -358,8 +459,8 @@ export class OpenApi31ValidatorEngine {
             const hasOpSecurity =
               Array.isArray(operation["security"]) && operation["security"].length > 0;
             if (!hasOpSecurity) {
-              issues.push({
-                pointer: `${pointer}/security`,
+              collector.add({
+                pointer: appendPointerSegment(pointer, "security"),
                 severity: "error",
                 ruleId: "openapi31.missing_operation_security",
                 message:
@@ -371,6 +472,7 @@ export class OpenApi31ValidatorEngine {
       }
     }
 
+    const issues = collector.finalize();
     let errorCount = 0;
     let warningCount = 0;
     for (const issue of issues) {

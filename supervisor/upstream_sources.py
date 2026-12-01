@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import ipaddress
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -128,28 +129,118 @@ class UpstreamDriftReport(BaseModel, frozen=True):
     production_payload: dict[str, Any] | None = None
 
 
+MAX_UPSTREAM_RESPONSE_BYTES = 50 * 1024 * 1024
+_MAX_SIGNATURE_TOKEN_CHARS = 80
+
+
+def _validate_outbound_request_url(request: httpx.Request) -> None:
+    url = request.url
+    if url.scheme.lower() != "https":
+        raise UpstreamFetchError(
+            f"Blocked non-HTTPS upstream request scheme: {url.scheme!r}"
+        )
+    host = (url.host or "").strip().lower().rstrip(".")
+    if not host:
+        raise UpstreamFetchError("Blocked upstream request with empty host.")
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise UpstreamFetchError(f"Blocked private or internal upstream host: {host!r}")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        raise UpstreamFetchError(f"Blocked non-public upstream IP address: {host!r}")
+
+
 def create_strict_http_client(timeout_seconds: float = 30.0) -> httpx.Client:
     validate_http_client_policy(0)
     return httpx.Client(
         transport=httpx.HTTPTransport(retries=0),
         timeout=timeout_seconds,
-        follow_redirects=True,
+        follow_redirects=False,
+        event_hooks={"request": [_validate_outbound_request_url]},
     )
 
 
-def _strict_get(client: httpx.Client, url: str) -> httpx.Response:
+def _strict_get(
+    client: httpx.Client,
+    url: str,
+    *,
+    max_bytes: int = MAX_UPSTREAM_RESPONSE_BYTES,
+) -> httpx.Response:
     validate_http_client_policy(0)
-    resp = client.get(url)
-    validate_http_client_policy(0, resp.status_code)
-    if resp.status_code < 200 or resp.status_code >= 300:
-        raise UpstreamFetchError(
-            f"Upstream GET {url} returned HTTP {resp.status_code}: {resp.text[:240]}"
+    with client.stream("GET", url) as resp:
+        validate_http_client_policy(0, resp.status_code)
+        if resp.status_code < 200 or resp.status_code >= 300:
+            preview_chunks: list[bytes] = []
+            preview_len = 0
+            for chunk in resp.iter_bytes():
+                need = 1024 - preview_len
+                if need <= 0:
+                    break
+                preview_chunks.append(chunk[:need])
+                preview_len += min(len(chunk), need)
+            preview_text = b"".join(preview_chunks).decode("utf-8", errors="replace")[:240]
+            raise UpstreamFetchError(
+                f"Upstream GET {url} returned HTTP {resp.status_code}: {preview_text}"
+            )
+
+        content_length_raw = resp.headers.get("content-length")
+        if content_length_raw is not None:
+            try:
+                declared_length = int(content_length_raw.strip())
+            except ValueError as exc:
+                raise UpstreamFetchError(
+                    f"Upstream GET {url} returned invalid Content-Length header: {content_length_raw!r}"
+                ) from exc
+            if declared_length > max_bytes:
+                raise UpstreamFetchError(
+                    f"Upstream GET {url} Content-Length {declared_length} exceeds limit of {max_bytes} bytes"
+                )
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        for chunk in resp.iter_bytes():
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise UpstreamFetchError(
+                    f"Upstream GET {url} response body exceeded limit of {max_bytes} bytes"
+                )
+            chunks.append(chunk)
+
+        clean_headers = httpx.Headers(
+            [
+                (k, v)
+                for k, v in resp.headers.multi_items()
+                if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+            ]
         )
-    return resp
+        return httpx.Response(
+            status_code=resp.status_code,
+            headers=clean_headers,
+            content=b"".join(chunks),
+            request=resp.request,
+        )
 
 
 def _excerpt(raw: str, limit: int = 320) -> str:
     return raw[:limit]
+
+
+def _truncate_token(raw: str, limit: int = _MAX_SIGNATURE_TOKEN_CHARS) -> str:
+    return raw if len(raw) <= limit else f"{raw[:limit]}..."
 
 
 def _sha256_text(text: str) -> str:
@@ -178,10 +269,29 @@ def _parse_rate_percent(raw_rate: Any, *, source: str, raw_excerpt: str, pack_id
         SchemaDriftDetail(
             pack_id=pack_id,
             source=source,
-            error_signature=f"Unparseable duty rate expression: {cleaned!r}",
+            error_signature=f"Unparseable duty rate expression: {_truncate_token(cleaned)!r}",
             sample_payload_excerpt=raw_excerpt,
         )
     )
+
+
+def _extract_rel_data(rels: dict[str, Any], key: str, *, raw_text: str) -> Any:
+    rel_obj = rels.get(key)
+    if rel_obj is None:
+        return None
+    if not isinstance(rel_obj, dict):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="tariff",
+                source="uk_trade_tariff",
+                error_signature=(
+                    f"Expected dict for UK Trade Tariff measure relationship '{key}', "
+                    f"got {type(rel_obj).__name__}"
+                ),
+                sample_payload_excerpt=_excerpt(raw_text),
+            )
+        )
+    return rel_obj.get("data")
 
 
 def fetch_uk_trade_tariff(
@@ -302,8 +412,8 @@ def fetch_uk_trade_tariff(
             rels = item.get("relationships")
             if not isinstance(rels, dict):
                 continue
-            mt_data = (rels.get("measure_type") or {}).get("data")
-            de_data = (rels.get("duty_expression") or {}).get("data")
+            mt_data = _extract_rel_data(rels, "measure_type", raw_text=raw_text)
+            de_data = _extract_rel_data(rels, "duty_expression", raw_text=raw_text)
             if not isinstance(mt_data, dict) or not isinstance(de_data, dict):
                 continue
             mt_id = str(mt_data.get("id", ""))
@@ -328,7 +438,7 @@ def fetch_uk_trade_tariff(
                     pack_id="tariff",
                 )
             elif mt_id == "142":
-                geo_data = (rels.get("geographical_area") or {}).get("data")
+                geo_data = _extract_rel_data(rels, "geographical_area", raw_text=raw_text)
                 geo_key = geo_area_by_id.get(str(geo_data.get("id", ""))) if isinstance(geo_data, dict) else None
                 if geo_key and geo_key not in preferential_rates:
                     try:
@@ -436,7 +546,17 @@ def fetch_usitc_hts(
             parent_resp = _strict_get(client, USITC_HTS_URL_TEMPLATE.format(code=parent_code))
             parent_text = parent_resp.text
             digest_hasher.update(parent_text.encode("utf-8"))
-            parent_payload = parent_resp.json()
+            try:
+                parent_payload = parent_resp.json()
+            except json.JSONDecodeError as exc:
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="tariff",
+                        source="usitc_hts",
+                        error_signature=f"Invalid JSON from USITC HTS parent REST API: {_truncate_token(exc.msg, 120)}",
+                        sample_payload_excerpt=_excerpt(parent_text),
+                    )
+                ) from exc
             if isinstance(parent_payload, list) and parent_payload and isinstance(parent_payload[0], dict):
                 base_rec = next(
                     (it for it in parent_payload if isinstance(it, dict) and it.get("htsno") == parent_code),
@@ -521,6 +641,19 @@ def fetch_usitc_hts(
         elif isinstance(units, str) and units.strip():
             unit_of_qty = units.strip()
 
+        raw_sec232 = record.get("section_232_rate_pct", 0.0)
+        try:
+            section_232_rate_pct = float(raw_sec232)
+        except (TypeError, ValueError) as exc:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="tariff",
+                    source="usitc_hts",
+                    error_signature=f"Invalid section_232_rate_pct value: {_truncate_token(repr(raw_sec232))}",
+                    sample_payload_excerpt=_excerpt(raw_text),
+                )
+            ) from exc
+
         rows.append(
             (
                 record["htsno"].strip(),
@@ -531,7 +664,7 @@ def fetch_usitc_hts(
                 col2_pct,
                 unit_of_qty,
                 record.get("section_301_list"),
-                float(record.get("section_232_rate_pct", 0.0)),
+                section_232_rate_pct,
             )
         )
 
@@ -660,7 +793,7 @@ def fetch_us_ofac_sdn(
                 SchemaDriftDetail(
                     pack_id="sanctions",
                     source="us_ofac_sdn",
-                    error_signature=f"Non-numeric OFAC ent_num at row {row_idx}: {raw_ent_num!r}",
+                    error_signature=f"Non-numeric OFAC ent_num at row {row_idx}: {_truncate_token(raw_ent_num)!r}",
                     sample_payload_excerpt=_excerpt(raw_text),
                 )
             )

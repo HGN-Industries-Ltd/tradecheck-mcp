@@ -149,7 +149,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         description: `PaidMCP ${context.toolName}`,
         network: config.X402_NETWORK,
       });
-      const verified = await x402Verifier.verifyAndSettle(x402Header, requirement);
+      const verified = await x402Verifier.verifyAndSettle(x402Header, requirement, context.signal);
       if (!verified.outcome.ok) {
         return buildChallengeResponse(context, {
           rail: "x402",
@@ -185,6 +185,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         toolName: context.toolName,
         requestUrl: resourceUrl,
+        ...(context.signal ? { signal: context.signal } : {}),
       });
       if (!verified.outcome.ok) {
         return buildChallengeResponse(context, {
@@ -217,7 +218,11 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: "MCP Marketplace rail is not enabled on this server.",
         });
       }
-      const outcome = await marketplaceVerifier.verify(marketplaceKey, context.toolName);
+      const outcome = await marketplaceVerifier.verify(
+        marketplaceKey,
+        context.toolName,
+        context.signal
+      );
       if (!outcome.ok) {
         return buildChallengeResponse(context, {
           rail: "mcp_marketplace_key",

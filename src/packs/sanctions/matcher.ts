@@ -2,6 +2,7 @@ const COMBINING_DIACRITICS_RE = /\p{M}+/gu;
 const NON_ALNUM_RE = /[^a-z0-9\s]+/g;
 const MULTI_SPACE_RE = /\s+/g;
 
+const MAX_NORMALIZED_LENGTH = 200;
 const JARO_WINKLER_WEIGHT = 0.7;
 const LEVENSHTEIN_WEIGHT = 0.3;
 const TOKEN_SORTED_PENALTY = 0.98;
@@ -15,7 +16,10 @@ export interface NameSimilarityResult {
 export function normalizeEntityText(value: string): string {
   const folded = value.normalize("NFKD").replace(COMBINING_DIACRITICS_RE, "");
   const stripped = folded.toLowerCase().replace(NON_ALNUM_RE, " ");
-  return stripped.replace(MULTI_SPACE_RE, " ").trim();
+  const collapsed = stripped.replace(MULTI_SPACE_RE, " ").trim();
+  return collapsed.length > MAX_NORMALIZED_LENGTH
+    ? collapsed.slice(0, MAX_NORMALIZED_LENGTH).trimEnd()
+    : collapsed;
 }
 
 export function sortNormalizedTokens(normalized: string): string {
@@ -149,7 +153,8 @@ function blendedSimilarity(left: string, right: string): number {
 
 export function scoreEntityName(
   normalizedQuery: string,
-  normalizedCandidate: string
+  normalizedCandidate: string,
+  precomputedSortedQuery?: string
 ): NameSimilarityResult {
   if (normalizedQuery.length === 0 || normalizedCandidate.length === 0) {
     return { exact: false, score: 0 };
@@ -159,7 +164,7 @@ export function scoreEntityName(
   }
 
   const directScore = blendedSimilarity(normalizedQuery, normalizedCandidate);
-  const sortedQuery = sortNormalizedTokens(normalizedQuery);
+  const sortedQuery = precomputedSortedQuery ?? sortNormalizedTokens(normalizedQuery);
   const sortedCandidate = sortNormalizedTokens(normalizedCandidate);
   // Slight penalty keeps token-reordered matches below 1.0 so exact order matches remain strictly distinguishable.
   const sortedScore = blendedSimilarity(sortedQuery, sortedCandidate) * TOKEN_SORTED_PENALTY;

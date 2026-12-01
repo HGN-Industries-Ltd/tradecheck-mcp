@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  STRIPE_CLIENT_TIMEOUT_MS,
   StripeMppVerifier,
+  createZeroRetryStripeClient,
   type MppxChargeFactory,
 } from "../../src/payments/stripe_mpp_verifier.js";
 
@@ -79,7 +81,7 @@ describe("StripeMppVerifier", () => {
     expect(invalidToken.outcome).toEqual({
       ok: false,
       rail: "stripe_mpp",
-      reason: "invalid spt",
+      reason: "Stripe MPP payment verification failed",
     });
 
     const valid = await verifier.verifySharedPaymentToken("Payment spt_valid_token", {
@@ -123,5 +125,65 @@ describe("StripeMppVerifier", () => {
       rail: "stripe_mpp",
       settlementId: "mpp_plain-receipt-ref-xyz",
     });
+  });
+
+  it("never reflects raw Stripe SDK error details into VerificationOutcome.reason, sets 5s Stripe timeout, and propagates AbortSignal", async () => {
+    const stripeClient = createZeroRetryStripeClient("sk_test_00000000000000000000");
+    expect(STRIPE_CLIENT_TIMEOUT_MS).toBe(5_000);
+    expect(stripeClient.getApiField("timeout")).toBe(5_000);
+    expect(stripeClient.getMaxNetworkRetries()).toBe(0);
+
+    let capturedSignal: AbortSignal | undefined;
+    const leakyFactory: MppxChargeFactory = () => async (req: Request) => {
+      capturedSignal = req.signal;
+      return {
+        status: 402 as const,
+        challenge: new Response(
+          "Stripe PaymentIntent failed: No such payment_method pm_secret_account_diag_999",
+          {
+            status: 402,
+            headers: { "WWW-Authenticate": 'Payment method="stripe"' },
+          }
+        ),
+      };
+    };
+
+    const verifier = new StripeMppVerifier({
+      secretKey: "sk_test_123",
+      profileId: "prof_test_123",
+      mppSecretKey: "0123456789abcdef0123456789abcdef",
+      browserCheckoutUrl: "https://buy.stripe.com/test_paidmcp",
+      chargeFactory: leakyFactory,
+    });
+
+    const controller = new AbortController();
+    const res = await verifier.verifySharedPaymentToken("Payment spt_bad", {
+      amountUsd: 0.03,
+      toolName: "tariff_lookup",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+      signal: controller.signal,
+    });
+
+    expect(res.outcome).toEqual({
+      ok: false,
+      rail: "stripe_mpp",
+      reason: "Stripe MPP payment verification failed",
+    });
+    if (!res.outcome.ok) {
+      expect(res.outcome.reason).not.toContain("pm_secret_account_diag_999");
+      expect(res.outcome.reason).not.toContain("PaymentIntent");
+    }
+    expect(capturedSignal).toBeDefined();
+
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("client_gone"));
+    await expect(
+      verifier.verifySharedPaymentToken("Payment spt_bad", {
+        amountUsd: 0.03,
+        toolName: "tariff_lookup",
+        requestUrl: "https://api.paidmcp.dev/mcp",
+        signal: preAborted.signal,
+      })
+    ).rejects.toThrow(/client_gone/);
   });
 });

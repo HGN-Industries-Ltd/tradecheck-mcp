@@ -153,3 +153,26 @@ def load_supervisor_config(env: Mapping[str, str]) -> SupervisorConfig:
         smtp_username=(env.get("SMTP_USERNAME") or "").strip() or None,
         smtp_password=(env.get("SMTP_PASSWORD") or "").strip() or None,
     )
+
+
+def scrub_secrets(text: str, config: SupervisorConfig) -> str:
+    if not text:
+        return text
+    secrets = sorted(
+        {
+            val.strip()
+            for val in (
+                config.gemini_api_key,
+                config.github_token,
+                config.resend_api_key,
+                config.smtp_password,
+            )
+            if val and val.strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    redacted = text
+    for secret in secrets:
+        redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted

@@ -22,6 +22,46 @@ function toMcpInputSchema(schema: Record<string, unknown>): {
   };
 }
 
+interface CachedMcpToolDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: ReturnType<typeof toMcpInputSchema>;
+  readonly annotations: {
+    readonly readOnlyHint: boolean;
+    readonly idempotentHint: boolean;
+    readonly openWorldHint: boolean;
+  };
+}
+
+const mcpToolCatalogCache = new WeakMap<
+  DeterministicToolRegistry,
+  { readonly toolCount: number; readonly tools: readonly CachedMcpToolDescriptor[] }
+>();
+
+export function getCachedMcpTools(
+  registry: DeterministicToolRegistry
+): readonly CachedMcpToolDescriptor[] {
+  const toolCount = registry.listNames().length;
+  const cached = mcpToolCatalogCache.get(registry);
+  if (cached && cached.toolCount === toolCount) {
+    return cached.tools;
+  }
+  const tools: CachedMcpToolDescriptor[] = registry.listTools().map((tool) => ({
+    name: tool.name,
+    description: `[${tool.packId} | $${tool.priceUsd.toFixed(2)}/call] ${tool.description}`,
+    inputSchema: toMcpInputSchema(
+      z.toJSONSchema(tool.inputSchema, { target: "draft-7" }) as Record<string, unknown>
+    ),
+    annotations: {
+      readOnlyHint: tool.annotations.readOnlyHint,
+      idempotentHint: tool.annotations.idempotentHint,
+      openWorldHint: tool.annotations.openWorldHint,
+    },
+  }));
+  mcpToolCatalogCache.set(registry, { toolCount, tools });
+  return tools;
+}
+
 export function createMcpServer(registry: DeterministicToolRegistry): Server {
   const server = new Server(
     {
@@ -36,19 +76,7 @@ export function createMcpServer(registry: DeterministicToolRegistry): Server {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools = registry.listTools().map((tool) => ({
-      name: tool.name,
-      description: `[${tool.packId} | $${tool.priceUsd.toFixed(2)}/call] ${tool.description}`,
-      inputSchema: toMcpInputSchema(
-        z.toJSONSchema(tool.inputSchema, { target: "draft-7" }) as Record<string, unknown>
-      ),
-      annotations: {
-        readOnlyHint: tool.annotations.readOnlyHint,
-        idempotentHint: tool.annotations.idempotentHint,
-        openWorldHint: tool.annotations.openWorldHint,
-      },
-    }));
-    return { tools };
+    return { tools: [...getCachedMcpTools(registry)] };
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -95,6 +123,9 @@ export async function handleStatelessMcpRequest(
   res: ServerResponse,
   parsedBody: unknown
 ): Promise<void> {
+  if (res.destroyed || res.closed) {
+    return;
+  }
   const server = createMcpServer(registry);
   const transport = new StreamableHTTPServerTransport({
     enableJsonResponse: true,

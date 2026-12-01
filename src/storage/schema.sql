@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS gpdo_statutory_rules (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sanctions_entries_norm_name ON sanctions_entries(normalized_name);
+CREATE INDEX IF NOT EXISTS idx_sanctions_aliases_entry_id ON sanctions_aliases(entry_id);
 CREATE INDEX IF NOT EXISTS idx_sanctions_aliases_norm_alias ON sanctions_aliases(normalized_alias);
 CREATE INDEX IF NOT EXISTS idx_uk_companies_norm_name ON uk_companies(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_us_trade_remedies_origin_prefix ON us_trade_remedies(origin_iso2, hts_prefix);

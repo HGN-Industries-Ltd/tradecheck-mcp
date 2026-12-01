@@ -140,3 +140,139 @@ def test_send_dead_letter_alert_fails_loudly_when_no_transport_configured() -> N
     cfg = _make_config(resend_api_key=None, smtp_host=None)
     with pytest.raises(DeadLetterDeliveryError, match="No dead-letter transport configured"):
         send_dead_letter_alert(cfg, _make_payload())
+
+
+def test_send_dead_letter_alert_smtp_enforces_verified_starttls_without_auth() -> None:
+    import smtplib
+    import ssl
+
+    events: list[str] = []
+    captured_contexts: list[ssl.SSLContext | None] = []
+
+    class VerifyingSmtp:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            events.append(f"connect:{host}:{port}")
+
+        def __enter__(self) -> VerifyingSmtp:
+            return self
+
+        def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+            events.append("close")
+
+        def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
+            events.append("starttls")
+            captured_contexts.append(context)
+
+        def login(self, user: str, password: str) -> None:
+            events.append(f"login:{user}")
+
+        def send_message(self, msg: Any) -> None:
+            events.append(f"send:{msg['To']}")
+
+    cfg = _make_config(
+        resend_api_key=None,
+        smtp_host="smtp.example.com",
+        smtp_username=None,
+        smtp_password=None,
+    )
+    send_dead_letter_alert(cfg, _make_payload(), smtp_factory=VerifyingSmtp)
+    assert events == [
+        "connect:smtp.example.com:587",
+        "starttls",
+        "send:ops@paidmcp.dev",
+        "close",
+    ]
+    assert len(captured_contexts) == 1
+    ctx = captured_contexts[0]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+    cleartext_attempted = False
+
+    class NoStarttlsSmtp(VerifyingSmtp):
+        def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
+            raise smtplib.SMTPNotSupportedError("STARTTLS extension not supported")
+
+        def send_message(self, msg: Any) -> None:
+            nonlocal cleartext_attempted
+            cleartext_attempted = True
+
+    with pytest.raises(DeadLetterDeliveryError, match="SMTP dead-letter delivery failed"):
+        send_dead_letter_alert(cfg, _make_payload(), smtp_factory=NoStarttlsSmtp)
+    assert cleartext_attempted is False
+
+
+@respx.mock
+def test_send_dead_letter_alert_scrubs_configured_secrets_in_resend_and_smtp() -> None:
+    cfg_resend = SupervisorConfig(
+        auth_mode="gemini_api_key",
+        gemini_api_key="gem_live_secret_AAA",
+        gateway=GatewayCapConfig(base_url="https://gateway.suprawall.dev/v1", daily_cap_usd=10.0),
+        gcs_snapshot_bucket="paidmcp-snapshots-test",
+        github_repo="paidmcp/paidmcp",
+        github_token="ghp_live_secret_BBB",
+        dead_letter_email="ops@paidmcp.dev",
+        resend_api_key="re_live_secret_CCC",
+        smtp_host=None,
+        smtp_password="smtp_live_secret_DDD",
+    )
+    leaky_payload = DeadLetterPayload(
+        run_id="sup-leak1",
+        utc_timestamp="2026-11-29T03:00:00Z",
+        reason="Crash leaking gem_live_secret_AAA",
+        breaker_tripped="RuntimeError",
+        drift_summary="Token ghp_live_secret_BBB in summary",
+        last_gate_stderr="Key re_live_secret_CCC and pass smtp_live_secret_DDD",
+        tokens_used=100,
+        model_calls=1,
+    )
+
+    captured_resend: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_resend.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"id": "email_002"})
+
+    respx.post(RESEND_EMAILS_URL).mock(side_effect=handler)
+    send_dead_letter_alert(cfg_resend, leaky_payload)
+
+    combined_resend = captured_resend["subject"] + "\n" + captured_resend["text"]
+    for secret in ("gem_live_secret_AAA", "ghp_live_secret_BBB", "re_live_secret_CCC", "smtp_live_secret_DDD"):
+        assert secret not in combined_resend
+    assert "[REDACTED]" in combined_resend
+
+    sent_messages: list[Any] = []
+
+    class CapturingSmtp:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            pass
+
+        def __enter__(self) -> CapturingSmtp:
+            return self
+
+        def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+            pass
+
+        def starttls(self, *, context: Any = None) -> None:
+            pass
+
+        def login(self, user: str, password: str) -> None:
+            pass
+
+        def send_message(self, msg: Any) -> None:
+            sent_messages.append(msg)
+
+    cfg_smtp = cfg_resend.model_copy(
+        update={
+            "resend_api_key": None,
+            "smtp_host": "smtp.example.com",
+            "smtp_username": "alerts",
+        }
+    )
+    send_dead_letter_alert(cfg_smtp, leaky_payload, smtp_factory=CapturingSmtp)
+    assert len(sent_messages) == 1
+    combined_smtp = str(sent_messages[0]["Subject"]) + "\n" + sent_messages[0].get_content()
+    for secret in ("gem_live_secret_AAA", "ghp_live_secret_BBB", "smtp_live_secret_DDD"):
+        assert secret not in combined_smtp
+    assert "[REDACTED]" in combined_smtp

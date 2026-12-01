@@ -1,4 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import {
   SanctionsScreenOutputSchema,
@@ -9,10 +14,14 @@ import {
   levenshteinSimilarity,
   normalizeEntityText,
   scoreEntityName,
+  sortNormalizedTokens,
 } from "../../src/packs/sanctions/matcher.js";
 import { registerSanctionsPack } from "../../src/packs/sanctions/index.js";
 import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
 import { DeterministicToolRegistry } from "../../src/tools/registry.js";
+
+const nodeRequire = createRequire(import.meta.url);
+const { DatabaseSync } = nodeRequire("node:sqlite") as typeof import("node:sqlite");
 
 const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
 const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
@@ -321,5 +330,126 @@ describe("Pack 3 (sanctions): UK FCDO, US OFAC SDN & UK Companies House cross-ch
         companyNumber: "BAD",
       })
     ).rejects.toThrow(ZodError);
+
+    await expect(
+      registry.invoke("sanctions_screen_entity", {
+        queryName: "Tesco PLC",
+        sources: ["UK_FCDO", "US_OFAC", "UK_FCDO"],
+      })
+    ).rejects.toThrow(ZodError);
+  });
+
+  it("caps post-NFKD normalizeEntityText length to 200 chars and supports precomputed sorted query tokens", () => {
+    const expanded = normalizeEntityText("\uFB03".repeat(100));
+    expect(expanded.length).toBeLessThanOrEqual(200);
+    expect(expanded).toBe("ffi".repeat(100).slice(0, 200));
+
+    const normalizedQuery = normalizeEntityText("PAO Sbérbank");
+    const normalizedCandidate = normalizeEntityText("Sberbank PAO");
+    const precomputed = sortNormalizedTokens(normalizedQuery);
+    expect(scoreEntityName(normalizedQuery, normalizedCandidate, precomputed)).toEqual(
+      scoreEntityName(normalizedQuery, normalizedCandidate)
+    );
+  });
+
+  it("deduplicates repeated officerNames and identical company subjects before screening", async () => {
+    const listSpy = vi.spyOn(store, "listSanctionsEntries");
+    try {
+      const res = UkEntityComplianceOutputSchema.parse(
+        await registry.invoke("uk_entity_compliance_check", {
+          companyNumber: "00445790",
+          companyName: "tesco plc!",
+          officerNames: ["Kim Chol Sam", "kim chol sam", "KIM, CHOL SAM!"],
+        })
+      );
+      expect(res.decision).toBe("BLOCK");
+      expect(res.sanctionsHits).toHaveLength(1);
+      expect(res.sanctionsHits[0]?.screenedSubject).toBe("Kim Chol Sam");
+      // Only 2 distinct subjects: TESCO PLC and Kim Chol Sam.
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it("caps screenSanctionsEntity returned matches to top 50 highest-scoring entries", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-sanctions-cap-"));
+    try {
+      const dbPath = join(dir, "many.sqlite");
+      const manifestPath = join(dir, "many.manifest.json");
+      copyFileSync(FIXTURE_DB, dbPath);
+
+      const writer = new DatabaseSync(dbPath);
+      try {
+        const stmt = writer.prepare(
+          `INSERT INTO sanctions_entries
+           (id, source, unique_ref, entity_type, primary_name, normalized_name, regime, listed_on, country)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (let i = 1; i <= 75; i += 1) {
+          const suffix = String(i).padStart(3, "0");
+          const isExact = i <= 10;
+          const name = isExact ? "Alpha Holdings Corp" : `Alpha Holdings Corp ${suffix}`;
+          stmt.run(
+            `SAN-BULK-${suffix}`,
+            "US_OFAC",
+            `OFAC-BULK-${suffix}`,
+            "ENTITY",
+            name,
+            normalizeEntityText(name),
+            "TEST",
+            "2026-01-01",
+            "XX"
+          );
+        }
+      } finally {
+        writer.close();
+      }
+
+      const baseManifest = JSON.parse(readFileSync(FIXTURE_MANIFEST, "utf8")) as {
+        schemaVersion: "1.0.0";
+        builtAtUtc: string;
+        sqliteSha256: string;
+        rowCounts: Record<string, number>;
+      };
+      const sha256 = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          ...baseManifest,
+          sqliteSha256: sha256,
+          rowCounts: {
+            ...baseManifest.rowCounts,
+            sanctions_entries: (baseManifest.rowCounts["sanctions_entries"] ?? 0) + 75,
+          },
+        }),
+        "utf8"
+      );
+
+      const bulkStore = ReadOnlySnapshotStore.open(dbPath, manifestPath);
+      const bulkRegistry = new DeterministicToolRegistry();
+      registerSanctionsPack(bulkRegistry, bulkStore);
+      try {
+        const res = SanctionsScreenOutputSchema.parse(
+          await bulkRegistry.invoke("sanctions_screen_entity", {
+            queryName: "Alpha Holdings Corp",
+            minMatchScore: 0.7,
+          })
+        );
+        expect(res.matched).toBe(true);
+        expect(res.highestScore).toBe(1);
+        expect(res.matches).toHaveLength(50);
+        for (let i = 0; i < 10; i += 1) {
+          expect(res.matches[i]?.score).toBe(1);
+        }
+        for (let i = 1; i < res.matches.length; i += 1) {
+          expect(res.matches[i - 1]!.score).toBeGreaterThanOrEqual(res.matches[i]!.score);
+        }
+      } finally {
+        bulkStore.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

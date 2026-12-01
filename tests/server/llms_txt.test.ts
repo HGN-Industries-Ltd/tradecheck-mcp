@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
 import { renderLlmsTxt } from "../../src/server/llms_txt.js";
@@ -51,6 +51,27 @@ describe("renderLlmsTxt", () => {
       const rendered = renderLlmsTxt(cfg, registry, store.getMetadata());
       expect(rendered).toContain("Development Mode");
       expect(rendered).toContain("tariff_lookup");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("caches rendered /llms.txt output and avoids recomputing tool schemas across repeated calls", () => {
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const cfg = loadConfig({ NODE_ENV: "development", HTTP_MAX_RETRIES: "0", ACTIVE_PACKS: "all" });
+      const registry = composeRegistry(cfg.ACTIVE_PACKS, store);
+      const listToolsSpy = vi.spyOn(registry, "listTools");
+      const meta = store.getMetadata();
+
+      const first = renderLlmsTxt(cfg, registry, meta);
+      expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+      const second = renderLlmsTxt(cfg, registry, meta);
+      const third = renderLlmsTxt(cfg, registry, meta);
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+      expect(listToolsSpy).toHaveBeenCalledTimes(1);
     } finally {
       store.close();
     }

@@ -1,5 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -133,7 +133,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
-    return { baseUrl, ledgerPath };
+    return { baseUrl, port, ledgerPath, x402Fetch, marketplaceFetch };
   }
 
   const toolCallPayload = JSON.stringify({
@@ -352,5 +352,88 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     expect(challengeRes.status).toBe(402);
     expect(challengeRes.headers.get("www-authenticate")).toContain('method="stripe"');
     expect(challengeRes.headers.get("payment-required")).toBeTruthy();
+  });
+
+  it("does not charge or record ledger when tools/call arguments fail schema validation, and sanitizes upstream 500 errors", async () => {
+    const { baseUrl, ledgerPath, x402Fetch, marketplaceFetch } = await setupIntegratedServer();
+
+    const x402Sig = Buffer.from(JSON.stringify({ signature: "0xsig_invalid_args" })).toString("base64");
+    const invalidArgsRes = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "PAYMENT-SIGNATURE": x402Sig,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 77,
+        method: "tools/call",
+        params: {
+          name: "tariff_lookup",
+          arguments: { jurisdiction: "INVALID", code: "bad" },
+        },
+      }),
+    });
+    expect(invalidArgsRes.status).toBe(200);
+    const invalidJson = (await invalidArgsRes.json()) as { result: { isError?: boolean } };
+    expect(invalidJson.result.isError).toBe(true);
+    expect(x402Fetch).not.toHaveBeenCalled();
+    expect(marketplaceFetch).not.toHaveBeenCalled();
+
+    // Upstream marketplace HTTP 500 must NOT leak MCP_MARKETPLACE_VERIFY_URL or upstream body snippet
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    marketplaceFetch.mockResolvedValueOnce(
+      new Response("internal_secret_sentinel_xyz", { status: 500 })
+    );
+    try {
+      const upstreamErrRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-mcp-license-key": "mcp_live_upstream_fail_key_1234",
+        },
+        body: toolCallPayload,
+      });
+      expect(upstreamErrRes.status).toBe(500);
+      const bodyText = await upstreamErrRes.text();
+      expect(bodyText).not.toContain("marketplace.example");
+      expect(bodyText).not.toContain("internal_secret_sentinel_xyz");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+
+    // Confirm ledger was never created/written for invalid-args or failed upstream
+    expect(() => readFileSync(ledgerPath, "utf8")).toThrow();
+  });
+
+  it("propagates client TCP disconnect as AbortSignal all the way to upstream payment verifier fetch", async () => {
+    const { port, marketplaceFetch } = await setupIntegratedServer();
+
+    let upstreamSignalAborted = false;
+    marketplaceFetch.mockImplementationOnce(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            upstreamSignalAborted = true;
+            reject(init.signal?.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        })
+    );
+
+    await new Promise<void>((resolve) => {
+      const socket = createConnection({ host: "127.0.0.1", port }, () => {
+        socket.write(
+          `POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nx-mcp-license-key: mcp_live_disconnect_e2e_12345\r\nContent-Length: ${Buffer.byteLength(toolCallPayload)}\r\n\r\n${toolCallPayload}`
+        );
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 50);
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(marketplaceFetch).toHaveBeenCalledTimes(1);
+    expect(upstreamSignalAborted).toBe(true);
   });
 });

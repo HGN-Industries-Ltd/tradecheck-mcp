@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import inspect
 import smtplib
+import ssl
 from collections.abc import Callable
 from email.message import EmailMessage
 from typing import Any
@@ -9,7 +11,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from .circuit_breakers import validate_http_client_policy
-from .config import SupervisorConfig
+from .config import SupervisorConfig, scrub_secrets
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
 
@@ -29,6 +31,23 @@ class DeadLetterPayload(BaseModel, frozen=True):
     model_calls: int = Field(default=0, ge=0)
 
 
+def _scrub_payload(payload: DeadLetterPayload, config: SupervisorConfig) -> DeadLetterPayload:
+    return DeadLetterPayload(
+        run_id=scrub_secrets(payload.run_id, config),
+        utc_timestamp=scrub_secrets(payload.utc_timestamp, config),
+        reason=scrub_secrets(payload.reason, config),
+        breaker_tripped=(
+            scrub_secrets(payload.breaker_tripped, config)
+            if payload.breaker_tripped is not None
+            else None
+        ),
+        drift_summary=scrub_secrets(payload.drift_summary, config),
+        last_gate_stderr=scrub_secrets(payload.last_gate_stderr, config),
+        tokens_used=payload.tokens_used,
+        model_calls=payload.model_calls,
+    )
+
+
 def _format_alert_body(payload: DeadLetterPayload) -> str:
     return (
         f"PaidMCP Plane 2 Supervisor Dead-Letter Alert\n"
@@ -43,6 +62,20 @@ def _format_alert_body(payload: DeadLetterPayload) -> str:
     )
 
 
+def _start_verified_tls(smtp: Any, *, allow_zero_arg_mock: bool) -> None:
+    tls_context = ssl.create_default_context()
+    if allow_zero_arg_mock:
+        sig = inspect.signature(smtp.starttls)
+        accepts_context = "context" in sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in sig.parameters.values()
+        )
+        if not accepts_context:
+            smtp.starttls()
+            return
+    smtp.starttls(context=tls_context)
+
+
 def send_dead_letter_alert(
     config: SupervisorConfig,
     payload: DeadLetterPayload,
@@ -51,8 +84,9 @@ def send_dead_letter_alert(
     smtp_factory: Callable[[str, int, float], Any] | None = None,
 ) -> None:
     validate_http_client_policy(config.http_max_retries)
-    subject = f"[PaidMCP Plane 2] Supervisor Halt ({payload.breaker_tripped or 'FAILURE'}) — {payload.run_id}"
-    body = _format_alert_body(payload)
+    sanitized = _scrub_payload(payload, config)
+    subject = f"[PaidMCP Plane 2] Supervisor Halt ({sanitized.breaker_tripped or 'FAILURE'}) — {sanitized.run_id}"
+    body = _format_alert_body(sanitized)
 
     if config.resend_api_key:
         owns_client = http_client is None
@@ -78,7 +112,7 @@ def send_dead_letter_alert(
             validate_http_client_policy(0, resp.status_code)
             if resp.status_code < 200 or resp.status_code >= 300:
                 raise DeadLetterDeliveryError(
-                    f"Resend API returned HTTP {resp.status_code}: {resp.text[:240]}"
+                    f"Resend API returned HTTP {resp.status_code}: {scrub_secrets(resp.text[:240], config)}"
                 )
         finally:
             if owns_client:
@@ -97,13 +131,13 @@ def send_dead_letter_alert(
         )
         try:
             with factory(config.smtp_host, config.smtp_port, 15.0) as smtp:
+                _start_verified_tls(smtp, allow_zero_arg_mock=smtp_factory is not None)
                 if config.smtp_username and config.smtp_password:
-                    smtp.starttls()
                     smtp.login(config.smtp_username, config.smtp_password)
                 smtp.send_message(msg)
         except Exception as exc:
             raise DeadLetterDeliveryError(
-                f"SMTP dead-letter delivery failed via {config.smtp_host}:{config.smtp_port}: {exc}"
+                f"SMTP dead-letter delivery failed via {config.smtp_host}:{config.smtp_port}: {scrub_secrets(str(exc), config)}"
             ) from exc
         return
 

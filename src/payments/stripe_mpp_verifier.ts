@@ -33,9 +33,12 @@ export interface StripeMppVerifierOptions {
   readonly chargeFactory?: MppxChargeFactory;
 }
 
+export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
+
 export function createZeroRetryStripeClient(secretKey: string): Stripe {
   return new Stripe(secretKey, {
     maxNetworkRetries: 0,
+    timeout: STRIPE_CLIENT_TIMEOUT_MS,
   });
 }
 
@@ -136,8 +139,13 @@ export class StripeMppVerifier {
       readonly amountUsd: number;
       readonly toolName: string;
       readonly requestUrl: string;
+      readonly signal?: AbortSignal;
     }
   ): Promise<StripeMppVerificationResult> {
+    if (params.signal?.aborted) {
+      throw params.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+    }
+
     const trimmed = authorizationHeader.trim();
     if (!trimmed.toLowerCase().startsWith("payment ")) {
       return {
@@ -160,16 +168,19 @@ export class StripeMppVerifier {
       new Request(params.requestUrl, {
         method: "POST",
         headers: { Authorization: trimmed },
+        ...(params.signal ? { signal: params.signal } : {}),
       })
     );
 
     if (outcome.status !== 200) {
-      const errDetail = (await outcome.challenge.text()).slice(0, 200);
+      if (outcome.challenge.body && !outcome.challenge.bodyUsed) {
+        await outcome.challenge.body.cancel();
+      }
       return {
         outcome: {
           ok: false,
           rail: "stripe_mpp",
-          reason: errDetail || "Stripe MPP rejected Shared Payment Token credential.",
+          reason: "Stripe MPP payment verification failed",
         },
       };
     }

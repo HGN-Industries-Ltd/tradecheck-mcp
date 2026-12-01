@@ -4,7 +4,7 @@ import type { AppConfig, PackId } from "../config.js";
 import type { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
 import { renderLlmsTxt } from "./llms_txt.js";
-import { handleStatelessMcpRequest } from "./mcp_adapter.js";
+import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
 import { applySecurityHeaders } from "./security_headers.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
@@ -16,6 +16,7 @@ export interface PaymentGateContext {
   readonly priceUsd: number;
   readonly requestSha256: string;
   readonly snapshotSha256: string;
+  readonly signal?: AbortSignal;
 }
 
 export type PaymentGateResult =
@@ -53,13 +54,37 @@ class PayloadTooLargeError extends Error {
   }
 }
 
+class RequestAbortedError extends Error {
+  constructor() {
+    super("Client disconnected before request completed.");
+    this.name = "RequestAbortedError";
+  }
+}
+
 function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
+  const rawContentLength = req.headers["content-length"];
+  if (rawContentLength !== undefined) {
+    const headerValue = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
+    const parsedLength = headerValue !== undefined ? Number(headerValue.trim()) : Number.NaN;
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_MCP_BODY_BYTES) {
+      return Promise.reject(new PayloadTooLargeError());
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let settled = false;
 
-    req.on("data", (chunk: Buffer | string) => {
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+      req.off("close", onClose);
+    };
+
+    const onData = (chunk: Buffer | string): void => {
       if (settled) {
         return;
       }
@@ -67,26 +92,57 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
       totalBytes += buf.byteLength;
       if (totalBytes > MAX_MCP_BODY_BYTES) {
         settled = true;
+        chunks.length = 0;
+        cleanup();
+        req.pause();
         reject(new PayloadTooLargeError());
-        req.resume();
         return;
       }
       chunks.push(buf);
-    });
+    };
 
-    req.on("end", () => {
+    const onEnd = (): void => {
       if (!settled) {
         settled = true;
-        resolve(Buffer.concat(chunks));
+        cleanup();
+        const body = Buffer.concat(chunks, totalBytes);
+        chunks.length = 0;
+        resolve(body);
       }
-    });
+    };
 
-    req.on("error", (err) => {
+    const onError = (err: Error): void => {
       if (!settled) {
         settled = true;
+        chunks.length = 0;
+        cleanup();
         reject(err);
       }
-    });
+    };
+
+    const onAborted = (): void => {
+      if (!settled) {
+        settled = true;
+        chunks.length = 0;
+        cleanup();
+        reject(new RequestAbortedError());
+      }
+    };
+
+    const onClose = (): void => {
+      if (!settled && !req.complete) {
+        settled = true;
+        chunks.length = 0;
+        cleanup();
+        reject(new RequestAbortedError());
+      }
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+    req.on("close", onClose);
   });
 }
 
@@ -138,21 +194,64 @@ function extractToolCallName(parsedBody: unknown): string | null {
 export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
   const { config, registry, snapshotStore, paymentGate } = deps;
 
-  return createServer((req, res) => {
-    void handleRequest(req, res).catch((err: unknown) => {
-      if (res.headersSent) {
-        res.end();
+  if (config.NODE_ENV === "production" && !paymentGate) {
+    throw new Error("Production mode requires a configured paymentGate.");
+  }
+
+  getCachedMcpTools(registry);
+
+  const server = createServer((req, res) => {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) {
+        controller.abort(new RequestAbortedError());
+      }
+    });
+
+    void handleRequest(req, res, controller).catch((err: unknown) => {
+      if (err instanceof RequestAbortedError || controller.signal.aborted) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
         return;
       }
-      const message = err instanceof Error ? err.message : "Internal server error";
+      const diagnostic = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `${JSON.stringify({ event: "http_unhandled_error", message: diagnostic })}\n`
+      );
+      if (res.headersSent || res.destroyed || res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+        return;
+      }
       applySecurityHeaders(res, { noStore: true });
-      sendJson(res, 500, { error: "internal_server_error", message });
+      sendJson(res, 500, {
+        error: "internal_server_error",
+        message: "Internal server error",
+      });
     });
   });
 
-  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
+
+  async function handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    controller: AbortController
+  ): Promise<void> {
     const rawUrl = req.url ?? "/";
-    const pathname = new URL(rawUrl, "http://localhost").pathname;
+    let pathname: string;
+    try {
+      pathname = new URL(rawUrl, "http://localhost").pathname;
+    } catch {
+      applySecurityHeaders(res, { noStore: true });
+      sendJson(res, 400, { error: "invalid_request_url" });
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
 
     if (pathname === "/health") {
@@ -220,7 +319,31 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         rawBytes = await readBoundedBody(req);
       } catch (err) {
         if (err instanceof PayloadTooLargeError) {
-          sendJson(res, 413, { error: "payload_too_large", message: err.message });
+          const sock = req.socket;
+          res.once("finish", () => {
+            // Allow graceful TCP FIN flush from Connection: close before forced teardown so clients read the 413 without RST.
+            const destroyTimer = setTimeout(() => {
+              if (!req.destroyed) {
+                req.destroy();
+              }
+            }, 200);
+            destroyTimer.unref();
+            sock?.once("close", () => {
+              clearTimeout(destroyTimer);
+              if (!req.destroyed) {
+                req.destroy();
+              }
+            });
+          });
+          sendJson(
+            res,
+            413,
+            { error: "payload_too_large", message: err.message },
+            { Connection: "close" }
+          );
+          return;
+        }
+        if (err instanceof RequestAbortedError) {
           return;
         }
         throw err;
@@ -238,13 +361,23 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
 
+      if (Array.isArray(parsedBody)) {
+        sendJson(res, 400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "JSON-RPC batch requests are not supported." },
+        });
+        return;
+      }
+
       const toolCallName = extractToolCallName(parsedBody);
       if (toolCallName !== null) {
+        const msg = parsedBody as Record<string, unknown>;
+        const rawId = msg["id"];
+        const reqId =
+          typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : null;
+
         if (!toolCallName || !registry.has(toolCallName)) {
-          const reqId =
-            typeof parsedBody === "object" && parsedBody !== null && "id" in parsedBody
-              ? (parsedBody as { id?: unknown }).id ?? null
-              : null;
           sendJson(res, 404, {
             jsonrpc: "2.0",
             id: reqId,
@@ -256,8 +389,43 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
           return;
         }
 
+        if (msg["jsonrpc"] !== "2.0" || (typeof rawId !== "string" && typeof rawId !== "number")) {
+          sendJson(res, 400, {
+            jsonrpc: "2.0",
+            id: reqId,
+            error: {
+              code: -32600,
+              message: "Invalid JSON-RPC 2.0 tools/call request.",
+            },
+          });
+          return;
+        }
+
+        const tool = registry.getTool(toolCallName);
+        const params = msg["params"] as Record<string, unknown>;
+        const rawArgs = params["arguments"] ?? {};
+        const validation = tool.inputSchema.safeParse(rawArgs);
+        if (!validation.success) {
+          sendJson(res, 200, {
+            jsonrpc: "2.0",
+            id: reqId,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    error: validation.error.name,
+                    message: validation.error.message,
+                  }),
+                },
+              ],
+            },
+          });
+          return;
+        }
+
         if (paymentGate) {
-          const tool = registry.getTool(toolCallName);
           const requestSha256 = createHash("sha256").update(rawBytes).digest("hex");
           const gateResult = await paymentGate({
             req,
@@ -266,7 +434,12 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             priceUsd: tool.priceUsd,
             requestSha256,
             snapshotSha256: snapshotStore.getMetadata().sqliteSha256,
+            signal: controller.signal,
           });
+
+          if (res.destroyed || res.closed || controller.signal.aborted) {
+            return;
+          }
 
           if (gateResult.action === "redirect") {
             res.statusCode = gateResult.statusCode;
@@ -286,7 +459,10 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         }
       }
 
-      // Ensure StreamableHTTPServerTransport accepts standard JSON-RPC agent requests cleanly.
+      if (res.destroyed || res.closed || controller.signal.aborted) {
+        return;
+      }
+
       const accept = req.headers.accept ?? "";
       if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
         req.headers.accept = "application/json, text/event-stream";

@@ -31,10 +31,11 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
     });
   }
   const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
-  const ledger = new AppendOnlySettlementLedger({
-    localPath: config.LEDGER_LOCAL_PATH,
-    ...(config.GCS_LEDGER_BUCKET ? { gcsBucket: config.GCS_LEDGER_BUCKET } : {}),
-  });
+  const ledger = new AppendOnlySettlementLedger(
+    config.GCS_LEDGER_BUCKET
+      ? { gcsBucket: config.GCS_LEDGER_BUCKET }
+      : { localPath: config.LEDGER_LOCAL_PATH }
+  );
 
   const hasAnyRail = Boolean(
     config.X402_RECEIVER_ADDRESS ||
@@ -53,6 +54,9 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
     snapshotStore,
     ...(paymentGate ? { paymentGate } : {}),
   });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
 
   const shutdown = (): void => {
     server.close(() => {

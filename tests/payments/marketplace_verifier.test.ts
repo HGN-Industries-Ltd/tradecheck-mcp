@@ -69,4 +69,114 @@ describe("MarketplaceLicenseVerifier", () => {
     ).rejects.toThrow(FatalUpstreamHttpError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("scopes cache by toolName so authorizing one tool cannot bypass verification for another tool", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { toolName?: string };
+      if (body.toolName === "tariff_lookup") {
+        return new Response(
+          JSON.stringify({ active: true, keyId: "key_scope", tier: "starter", remainingCalls: 10 }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ active: false, keyId: "key_scope", tier: "starter", remainingCalls: 0 }),
+        { status: 200 }
+      );
+    });
+
+    const verifier = new MarketplaceLicenseVerifier({
+      apiKey: "mkt_secret_key",
+      verifyUrl: "https://marketplace.example/v1/verify",
+      fetchImpl: fetchMock,
+    });
+
+    const key = "mcp_live_scoped_key_1234567890";
+    const allowed = await verifier.verify(key, "tariff_lookup");
+    expect(allowed.ok).toBe(true);
+
+    const deniedOtherTool = await verifier.verify(key, "freight_landed_cost");
+    expect(deniedOtherTool.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces concurrent cache-miss requests and prevents quota amplification on remainingCalls=1", async () => {
+    let resolveFetch!: (response: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const verifier = new MarketplaceLicenseVerifier({
+      apiKey: "mkt_secret_key",
+      verifyUrl: "https://marketplace.example/v1/verify",
+      fetchImpl: fetchMock,
+    });
+
+    const key = "mcp_live_race_key_1234567890";
+    const pending = Promise.all(
+      Array.from({ length: 5 }, () => verifier.verify(key, "tariff_lookup"))
+    );
+
+    await Promise.resolve();
+    resolveFetch(
+      new Response(
+        JSON.stringify({ active: true, keyId: "key_race", tier: "pro", remainingCalls: 1 }),
+        { status: 200 }
+      )
+    );
+
+    const outcomes = await pending;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(outcomes.filter((o) => !o.ok)).toHaveLength(4);
+  });
+
+  it("negatively caches inactive/exhausted keys for 10s, enforces bounded FIFO cache size, and propagates AbortSignal", async () => {
+    let nowMs = 5_000_000;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ active: false, keyId: "key_bad", tier: "none", remainingCalls: 0 }),
+          { status: 200 }
+        )
+    );
+
+    const verifier = new MarketplaceLicenseVerifier({
+      apiKey: "mkt_secret_key",
+      verifyUrl: "https://marketplace.example/v1/verify",
+      fetchImpl: fetchMock,
+      nowFn: () => nowMs,
+      maxCacheEntries: 2,
+    });
+
+    const badKey = "mcp_live_revoked_key_1234567890";
+    const first = await verifier.verify(badKey, "tariff_lookup");
+    const second = await verifier.verify(badKey, "tariff_lookup");
+    expect(first.ok).toBe(false);
+    expect(second.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    nowMs += 10_001;
+    const afterNegTtl = await verifier.verify(badKey, "tariff_lookup");
+    expect(afterNegTtl.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // FIFO eviction with maxCacheEntries=2
+    await verifier.verify("mcp_live_evict_key_a_123456789", "tariff_lookup");
+    await verifier.verify("mcp_live_evict_key_b_123456789", "tariff_lookup");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // badKey was evicted by FIFO, so calling it again re-queries upstream
+    await verifier.verify(badKey, "tariff_lookup");
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    const aborted = new AbortController();
+    aborted.abort(new Error("client_aborted"));
+    await expect(
+      verifier.verify("mcp_live_abort_key_1234567890", "tariff_lookup", aborted.signal)
+    ).rejects.toThrow(/client_aborted/);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
 });

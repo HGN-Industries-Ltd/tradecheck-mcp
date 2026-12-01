@@ -300,3 +300,147 @@ def test_ofac_short_rows_and_header_row_handling() -> None:
     assert len(entries) == 1
     assert aliases == []
     assert len(digest) == 64
+
+
+@respx.mock
+def test_strict_http_client_blocks_redirects_and_ssrf_targets() -> None:
+    with create_strict_http_client() as client:
+        assert client.follow_redirects is False
+
+        metadata_route = respx.get("http://169.254.169.254/computeMetadata/v1/").mock(
+            return_value=httpx.Response(200, text="stolen-token")
+        )
+        respx.get(UK_FCDO_SANCTIONS_URL).mock(
+            return_value=httpx.Response(
+                302,
+                headers={"Location": "http://169.254.169.254/computeMetadata/v1/"},
+            )
+        )
+        with pytest.raises(UpstreamFetchError, match="HTTP 302"):
+            fetch_uk_fcdo_sanctions(client)
+        assert metadata_route.call_count == 0
+
+        for blocked_url in (
+            "http://example.com/plain",
+            "https://127.0.0.1/local",
+            "https://169.254.169.254/metadata",
+            "https://metadata.google.internal/computeMetadata/v1/",
+        ):
+            with pytest.raises(UpstreamFetchError):
+                client.get(blocked_url)
+
+
+@respx.mock
+def test_strict_get_enforces_response_size_limit() -> None:
+    from supervisor.upstream_sources import MAX_UPSTREAM_RESPONSE_BYTES, _strict_get
+
+    assert MAX_UPSTREAM_RESPONSE_BYTES == 50 * 1024 * 1024
+
+    respx.get(UK_FCDO_SANCTIONS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            headers={"Content-Length": str(1024 * 1024)},
+            content=b"x" * 100,
+        )
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(UpstreamFetchError, match="exceeds limit"):
+            _strict_get(client, UK_FCDO_SANCTIONS_URL, max_bytes=512)
+
+    respx.get(US_OFAC_SDN_URL).mock(
+        return_value=httpx.Response(200, content=b"A" * 2048)
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(UpstreamFetchError, match="exceed"):
+            _strict_get(client, US_OFAC_SDN_URL, max_bytes=512)
+
+
+@respx.mock
+def test_upstream_parsers_handle_malformed_parent_json_sec232_rels_and_truncate_sigs() -> None:
+    from supervisor.upstream_sources import SchemaDriftError
+
+    # 1. USITC HTS parent fallback returning invalid JSON -> SchemaDriftError
+    child_code = "8517.13.00.00"
+    parent_code = "8517.13.00"
+    respx.get(USITC_HTS_URL_TEMPLATE.format(code=child_code)).mock(
+        return_value=httpx.Response(200, json=[{"htsno": child_code, "description": "Phones", "general": ""}])
+    )
+    respx.get(USITC_HTS_URL_TEMPLATE.format(code=parent_code)).mock(
+        return_value=httpx.Response(200, text="<html>upstream maintenance</html>")
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(SchemaDriftError, match="Invalid JSON"):
+            fetch_usitc_hts((child_code,), client)
+
+    # 2. USITC HTS non-numeric section_232_rate_pct -> SchemaDriftError
+    respx.get(USITC_HTS_URL_TEMPLATE.format(code="3209.10.00.00")).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "htsno": "3209.10.00.00",
+                "description": "Paints",
+                "general": "5.1%",
+                "section_232_rate_pct": "not-a-float",
+            },
+        )
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(SchemaDriftError, match="section_232_rate_pct"):
+            fetch_usitc_hts(("3209.10.00.00",), client)
+
+    # 3. UK Trade Tariff non-dict relationship value -> SchemaDriftError (not AttributeError)
+    respx.get(UK_TRADE_TARIFF_URL_TEMPLATE.format(code="3209100000")).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "attributes": {
+                        "goods_nomenclature_item_id": "3209100000",
+                        "description": "Paints",
+                    }
+                },
+                "included": [
+                    {
+                        "id": "m1",
+                        "type": "measure",
+                        "relationships": {"measure_type": "unexpected-string"},
+                    }
+                ],
+            },
+        )
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(SchemaDriftError, match="measure_type"):
+            fetch_uk_trade_tariff(("3209100000",), client)
+
+    # 4. Oversized untrusted strings in error_signature are truncated
+    huge_rate = "X" * 500
+    respx.get(UK_TRADE_TARIFF_URL_TEMPLATE.format(code="8517130000")).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "attributes": {
+                        "goods_nomenclature_item_id": "8517130000",
+                        "description": "Phones",
+                        "basic_duty_rate": huge_rate,
+                        "vat_rate_pct": 20.0,
+                    }
+                },
+                "included": [],
+            },
+        )
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(SchemaDriftError) as exc_info:
+            fetch_uk_trade_tariff(("8517130000",), client)
+    assert len(exc_info.value.detail.error_signature) <= 200
+
+    huge_ent = "BAD" * 200
+    respx.get(US_OFAC_SDN_URL).mock(
+        return_value=httpx.Response(200, text=f"{huge_ent},n,t,p,1,2,3,4,5,6,7,8\n")
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(SchemaDriftError) as ofac_exc:
+            fetch_us_ofac_sdn(client)
+    assert len(ofac_exc.value.detail.error_signature) <= 200

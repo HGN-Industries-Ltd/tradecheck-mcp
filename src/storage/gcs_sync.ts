@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Storage } from "@google-cloud/storage";
@@ -8,6 +8,16 @@ import {
   SnapshotManifestSchema,
   type SnapshotManifest,
 } from "./snapshot_store.js";
+
+const DEFAULT_MANIFEST_OBJECT_NAME = "snapshots/snapshot_manifest.json";
+const DEFAULT_SQLITE_OBJECT_NAME = "snapshots/paidmcp_latest.sqlite";
+
+export class SnapshotRollbackError extends SnapshotIntegrityError {
+  constructor(message: string) {
+    super(message);
+    this.name = "SnapshotRollbackError";
+  }
+}
 
 export interface GcsSnapshotSource {
   downloadText(objectName: string): Promise<string>;
@@ -41,30 +51,52 @@ export interface SnapshotSyncResult {
 export class GcsSnapshotRefresher {
   private readonly source: GcsSnapshotSource;
   private readonly store: ReadOnlySnapshotStore;
-  private readonly targetSqlitePath: string;
-  private readonly targetManifestPath: string;
   private readonly manifestObjectName: string;
   private readonly sqliteObjectName: string;
+  private readonly stagingBaseDir: string;
+  private activeStagedDir: string | null = null;
+  private syncPromise: Promise<SnapshotSyncResult> | null = null;
 
   constructor(options: {
     readonly source: GcsSnapshotSource;
     readonly store: ReadOnlySnapshotStore;
-    readonly targetSqlitePath: string;
-    readonly targetManifestPath: string;
+    readonly targetSqlitePath?: string;
+    readonly targetManifestPath?: string;
     readonly manifestObjectName?: string;
     readonly sqliteObjectName?: string;
+    readonly stagingDir?: string;
   }) {
     this.source = options.source;
     this.store = options.store;
-    this.targetSqlitePath = options.targetSqlitePath;
-    this.targetManifestPath = options.targetManifestPath;
-    this.manifestObjectName = options.manifestObjectName ?? "snapshot_manifest.json";
-    this.sqliteObjectName = options.sqliteObjectName ?? "paidmcp_latest.sqlite";
+    this.manifestObjectName = options.manifestObjectName ?? DEFAULT_MANIFEST_OBJECT_NAME;
+    this.sqliteObjectName = options.sqliteObjectName ?? DEFAULT_SQLITE_OBJECT_NAME;
+    this.stagingBaseDir = options.stagingDir ?? tmpdir();
   }
 
   async syncOnce(): Promise<SnapshotSyncResult> {
+    if (this.syncPromise !== null) {
+      return this.syncPromise;
+    }
+    const inFlight = this.executeSyncOnce().finally(() => {
+      if (this.syncPromise === inFlight) {
+        this.syncPromise = null;
+      }
+    });
+    this.syncPromise = inFlight;
+    return inFlight;
+  }
+
+  private async executeSyncOnce(): Promise<SnapshotSyncResult> {
     const rawManifestText = await this.source.downloadText(this.manifestObjectName);
-    const parsedManifest = SnapshotManifestSchema.safeParse(JSON.parse(rawManifestText) as unknown);
+    let rawManifest: unknown;
+    try {
+      rawManifest = JSON.parse(rawManifestText) as unknown;
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new SnapshotIntegrityError(`Remote GCS manifest JSON is malformed: ${detail}`);
+    }
+
+    const parsedManifest = SnapshotManifestSchema.safeParse(rawManifest);
     if (!parsedManifest.success) {
       throw new SnapshotIntegrityError(
         `Remote GCS manifest failed schema validation: ${parsedManifest.error.message}`
@@ -72,33 +104,45 @@ export class GcsSnapshotRefresher {
     }
 
     const remoteManifest: SnapshotManifest = parsedManifest.data;
-    const currentSha = this.store.getMetadata().sqliteSha256;
-    if (remoteManifest.sqliteSha256 === currentSha) {
-      return { updated: false, activeSha256: currentSha };
+    const currentManifest = this.store.getMetadata();
+    if (remoteManifest.sqliteSha256 === currentManifest.sqliteSha256) {
+      return { updated: false, activeSha256: currentManifest.sqliteSha256 };
     }
 
-    const stagingDir = await mkdtemp(join(tmpdir(), "paidmcp-gcs-sync-"));
-    const stagedSqlite = join(stagingDir, "candidate.sqlite");
-    const stagedManifest = join(stagingDir, "candidate.manifest.json");
+    if (Date.parse(remoteManifest.builtAtUtc) < Date.parse(currentManifest.builtAtUtc)) {
+      throw new SnapshotRollbackError(
+        `Refusing snapshot rollback: remote builtAtUtc '${remoteManifest.builtAtUtc}' is older than active '${currentManifest.builtAtUtc}'.`
+      );
+    }
+
+    await mkdir(this.stagingBaseDir, { recursive: true });
+    const candidateDir = await mkdtemp(join(this.stagingBaseDir, "paidmcp-gcs-sync-"));
+    const stagedSqlite = join(candidateDir, "candidate.sqlite");
+    const stagedManifest = join(candidateDir, "candidate.manifest.json");
+    let swapped = false;
     try {
       await writeFile(stagedManifest, rawManifestText, "utf8");
       await this.source.downloadToFile(this.sqliteObjectName, stagedSqlite);
 
-      // Verify candidate integrity before overwriting live target files.
-      const probe = ReadOnlySnapshotStore.open(stagedSqlite, stagedManifest);
-      probe.close();
-
-      await copyFile(stagedSqlite, this.targetSqlitePath);
-      await copyFile(stagedManifest, this.targetManifestPath);
-      this.store.swapFromVerifiedFiles(this.targetSqlitePath, this.targetManifestPath);
-
-      return {
-        updated: true,
-        activeSha256: this.store.getMetadata().sqliteSha256,
-      };
+      // Swap directly to immutable staged files so live SQLite inodes and read-only rootfs targets are never overwritten in-place.
+      this.store.swapFromVerifiedFiles(stagedSqlite, stagedManifest);
+      swapped = true;
     } finally {
-      await rm(stagingDir, { recursive: true, force: true });
+      if (!swapped) {
+        await rm(candidateDir, { recursive: true, force: true });
+      }
     }
+
+    const previousStagedDir = this.activeStagedDir;
+    this.activeStagedDir = candidateDir;
+    if (previousStagedDir !== null) {
+      await rm(previousStagedDir, { recursive: true, force: true });
+    }
+
+    return {
+      updated: true,
+      activeSha256: this.store.getMetadata().sqliteSha256,
+    };
   }
 }
 

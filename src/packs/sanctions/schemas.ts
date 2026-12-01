@@ -18,7 +18,7 @@ export const SanctionsScreenInputSchema = z
     queryName: z.string().trim().min(2).max(200),
     entityType: SanctionsEntityTypeSchema.default("ANY"),
     minMatchScore: z.number().min(0.7).max(1.0).default(0.85),
-    sources: z.array(SanctionsSourceSchema).min(1).default(["UK_FCDO", "US_OFAC"]),
+    sources: z.array(SanctionsSourceSchema).min(1).max(2).default(["UK_FCDO", "US_OFAC"]),
   })
   .strict();
 

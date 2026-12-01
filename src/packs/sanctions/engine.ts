@@ -3,7 +3,7 @@ import type {
   SanctionsEntryRecord,
   UkCompanyRecord,
 } from "../../storage/snapshot_store.js";
-import { normalizeEntityText, scoreEntityName } from "./matcher.js";
+import { normalizeEntityText, scoreEntityName, sortNormalizedTokens } from "./matcher.js";
 import type {
   SanctionsMatch,
   SanctionsMatchBasis,
@@ -17,6 +17,7 @@ import type {
 } from "./schemas.js";
 
 const HIGH_CONFIDENCE_BLOCK_THRESHOLD = 0.95;
+const MAX_SANCTIONS_MATCHES = 50;
 const ALL_SANCTIONS_SOURCES: readonly SanctionsSource[] = ["UK_FCDO", "US_OFAC"];
 
 interface CandidateEvaluation {
@@ -38,9 +39,10 @@ function basisPriority(basis: SanctionsMatchBasis): number {
 
 function evaluateEntryAgainstQuery(
   normalizedQuery: string,
+  sortedQuery: string,
   entry: SanctionsEntryRecord
 ): CandidateEvaluation {
-  const primaryResult = scoreEntityName(normalizedQuery, entry.normalizedName);
+  const primaryResult = scoreEntityName(normalizedQuery, entry.normalizedName, sortedQuery);
   let best: CandidateEvaluation = {
     matchedText: entry.primaryName,
     score: primaryResult.score,
@@ -48,7 +50,7 @@ function evaluateEntryAgainstQuery(
   };
 
   for (const alias of entry.aliases) {
-    const aliasResult = scoreEntityName(normalizedQuery, alias.normalizedAlias);
+    const aliasResult = scoreEntityName(normalizedQuery, alias.normalizedAlias, sortedQuery);
     const candidate: CandidateEvaluation = {
       matchedText: alias.aliasName,
       score: aliasResult.score,
@@ -88,12 +90,13 @@ export function screenSanctionsEntity(
     };
   }
 
+  const sortedQuery = sortNormalizedTokens(normalizedQuery);
   const uniqueSources = Array.from(new Set(input.sources));
   const entries = store.listSanctionsEntries(uniqueSources, input.entityType);
   const matches: SanctionsMatch[] = [];
 
   for (const entry of entries) {
-    const best = evaluateEntryAgainstQuery(normalizedQuery, entry);
+    const best = evaluateEntryAgainstQuery(normalizedQuery, sortedQuery, entry);
     if (best.score >= input.minMatchScore) {
       matches.push({
         source: entry.source,
@@ -119,10 +122,13 @@ export function screenSanctionsEntity(
     return compareStringsAscii(left.uniqueRef, right.uniqueRef);
   });
 
+  const boundedMatches =
+    matches.length > MAX_SANCTIONS_MATCHES ? matches.slice(0, MAX_SANCTIONS_MATCHES) : matches;
+
   return {
-    matched: matches.length > 0,
-    highestScore: matches[0]?.score ?? 0,
-    matches,
+    matched: boundedMatches.length > 0,
+    highestScore: boundedMatches[0]?.score ?? 0,
+    matches: boundedMatches,
     listSnapshotUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
   };
@@ -162,48 +168,67 @@ export function checkUkEntityCompliance(
     );
   }
 
-  const companySubjects: string[] = [];
+  const companySubjects: Array<{ readonly raw: string; readonly normalized: string }> = [];
   const seenCompanyNormalized = new Set<string>();
   if (companyRow !== null) {
-    companySubjects.push(companyRow.companyName);
-    seenCompanyNormalized.add(companyRow.normalizedName);
+    const normalizedRowName = normalizeEntityText(companyRow.companyName);
+    if (normalizedRowName.length > 0 && !seenCompanyNormalized.has(normalizedRowName)) {
+      companySubjects.push({ raw: companyRow.companyName, normalized: normalizedRowName });
+      seenCompanyNormalized.add(normalizedRowName);
+    }
   }
   if (input.companyName !== undefined) {
     const normalizedInputCompany = normalizeEntityText(input.companyName);
-    if (!seenCompanyNormalized.has(normalizedInputCompany)) {
-      companySubjects.push(input.companyName);
+    if (normalizedInputCompany.length > 0 && !seenCompanyNormalized.has(normalizedInputCompany)) {
+      companySubjects.push({ raw: input.companyName, normalized: normalizedInputCompany });
       seenCompanyNormalized.add(normalizedInputCompany);
     }
   }
 
-  const sanctionsHits: UkComplianceSanctionsHit[] = [];
+  const officerSubjects: Array<{ readonly raw: string; readonly normalized: string }> = [];
+  const seenOfficerNormalized = new Set<string>();
+  for (const officerName of input.officerNames) {
+    const normalizedOfficer = normalizeEntityText(officerName);
+    if (normalizedOfficer.length > 0 && !seenOfficerNormalized.has(normalizedOfficer)) {
+      officerSubjects.push({ raw: officerName, normalized: normalizedOfficer });
+      seenOfficerNormalized.add(normalizedOfficer);
+    }
+  }
 
-  for (const subject of companySubjects) {
+  const screenCache = new Map<string, SanctionsScreenOutput>();
+  const screenOnce = (rawSubject: string, normalizedSubject: string): SanctionsScreenOutput => {
+    const cached = screenCache.get(normalizedSubject);
+    if (cached !== undefined) {
+      return cached;
+    }
     const result = screenSanctionsEntity(store, {
-      queryName: subject,
+      queryName: rawSubject,
       entityType: "ANY",
       minMatchScore: input.minMatchScore,
       sources: [...ALL_SANCTIONS_SOURCES],
     });
+    screenCache.set(normalizedSubject, result);
+    return result;
+  };
+
+  const sanctionsHits: UkComplianceSanctionsHit[] = [];
+
+  for (const subject of companySubjects) {
+    const result = screenOnce(subject.raw, subject.normalized);
     for (const hit of result.matches) {
       sanctionsHits.push({
-        screenedSubject: subject,
+        screenedSubject: subject.raw,
         role: "COMPANY",
         hit,
       });
     }
   }
 
-  for (const officerName of input.officerNames) {
-    const result = screenSanctionsEntity(store, {
-      queryName: officerName,
-      entityType: "ANY",
-      minMatchScore: input.minMatchScore,
-      sources: [...ALL_SANCTIONS_SOURCES],
-    });
+  for (const officer of officerSubjects) {
+    const result = screenOnce(officer.raw, officer.normalized);
     for (const hit of result.matches) {
       sanctionsHits.push({
-        screenedSubject: officerName,
+        screenedSubject: officer.raw,
         role: "OFFICER",
         hit,
       });

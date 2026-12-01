@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z, type ZodType } from "zod";
 import type { AppConfig } from "../config.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
@@ -13,11 +13,35 @@ function extractRequiredFields(schema: unknown): string[] {
   return [];
 }
 
+const requiredFieldsCache = new WeakMap<object, readonly string[]>();
+const llmsTxtRenderCache = new WeakMap<
+  AppConfig,
+  WeakMap<DeterministicToolRegistry, { readonly cacheKey: string; readonly rendered: string }>
+>();
+
+function getCachedRequiredFields(inputSchema: ZodType<unknown>): readonly string[] {
+  const cached = requiredFieldsCache.get(inputSchema);
+  if (cached) {
+    return cached;
+  }
+  const jsonSchema = z.toJSONSchema(inputSchema, { target: "draft-7" });
+  const required = extractRequiredFields(jsonSchema);
+  requiredFieldsCache.set(inputSchema, required);
+  return required;
+}
+
 export function renderLlmsTxt(
   config: AppConfig,
   registry: DeterministicToolRegistry,
   snapshot: SnapshotManifest
 ): string {
+  const cacheKey = `${snapshot.schemaVersion}|${snapshot.builtAtUtc}|${snapshot.sqliteSha256}|${registry.listNames().length}`;
+  let byRegistry = llmsTxtRenderCache.get(config);
+  const existing = byRegistry?.get(registry);
+  if (existing && existing.cacheKey === cacheKey) {
+    return existing.rendered;
+  }
+
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const lines: string[] = [
     "# PaidMCP — Deterministic UK & Global Compliance MCP Server",
@@ -67,8 +91,7 @@ export function renderLlmsTxt(
   lines.push(...rails, "", "## Deterministic Tools");
 
   for (const tool of registry.listTools()) {
-    const jsonSchema = z.toJSONSchema(tool.inputSchema, { target: "draft-7" });
-    const required = extractRequiredFields(jsonSchema);
+    const required = getCachedRequiredFields(tool.inputSchema);
     const reqSummary = required.length > 0 ? required.join(", ") : "see tools/list schema";
     lines.push(
       `### \`${tool.name}\` ($${tool.priceUsd.toFixed(2)} USD/call | pack: \`${tool.packId}\`)`,
@@ -78,5 +101,11 @@ export function renderLlmsTxt(
     );
   }
 
-  return lines.join("\n").trimEnd() + "\n";
+  const rendered = lines.join("\n").trimEnd() + "\n";
+  if (!byRegistry) {
+    byRegistry = new WeakMap();
+    llmsTxtRenderCache.set(config, byRegistry);
+  }
+  byRegistry.set(registry, { cacheKey, rendered });
+  return rendered;
 }

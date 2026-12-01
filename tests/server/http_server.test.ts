@@ -1,4 +1,5 @@
-import type { AddressInfo } from "node:net";
+import { request as httpRequest } from "node:http";
+import { createConnection, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
@@ -35,6 +36,9 @@ async function startTestServer(paymentGate?: PaymentGateHandler, extraEnv: Recor
 
   return {
     baseUrl,
+    port: addr.port,
+    server,
+    registry,
     close: async () => {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
@@ -228,5 +232,250 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(invalidArgsRes.status).toBe(200);
     const invalidJson = (await invalidArgsRes.json()) as { result: { isError?: boolean } };
     expect(invalidJson.result.isError).toBe(true);
+    // Pre-payment validation ensures invalid args did NOT invoke paymentGate again (only call 1 + call 2 ran gateSpy)
+    expect(gateSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects JSON-RPC batch arrays on POST /mcp with HTTP 400 -32600 before paymentGate or MCP dispatch", async () => {
+    const gateSpy = vi.fn<PaymentGateHandler>(() => ({ action: "allow" }));
+    const srv = await startTestServer(gateSpy);
+    closers.push(srv.close);
+
+    const batchToolCalls = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "3209100000" } },
+        },
+      ]),
+    });
+    expect(batchToolCalls.status).toBe(400);
+    const batchBody = (await batchToolCalls.json()) as {
+      error: { code: number; message: string };
+    };
+    expect(batchBody.error.code).toBe(-32600);
+    expect(batchBody.error.message).toBe("JSON-RPC batch requests are not supported.");
+    expect(gateSpy).not.toHaveBeenCalled();
+
+    const batchList = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ]),
+    });
+    expect(batchList.status).toBe(400);
+    const batchListBody = (await batchList.json()) as { error: { code: number } };
+    expect(batchListBody.error.code).toBe(-32600);
+  });
+
+  it("fails closed in production when paymentGate is omitted and sanitizes malformed URLs and HTTP 500 errors", async () => {
+    const prodConfig = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+    });
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const registry = composeRegistry(prodConfig.ACTIVE_PACKS, snapshotStore);
+      expect(() =>
+        createPaidMcpHttpServer({ config: prodConfig, registry, snapshotStore })
+      ).toThrow(/paymentGate/i);
+    } finally {
+      snapshotStore.close();
+    }
+
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const throwingGate: PaymentGateHandler = () => {
+      throw new Error("Upstream HTTP 500 from 'https://private-verify.internal/v1': secret_diag_token");
+    };
+    const srv = await startTestServer(throwingGate);
+    closers.push(srv.close);
+
+    try {
+      const errRes = await fetch(`${srv.baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "3209100000" } },
+        }),
+      });
+      expect(errRes.status).toBe(500);
+      const errJson = (await errRes.json()) as { error: string; message: string };
+      expect(errJson).toEqual({
+        error: "internal_server_error",
+        message: "Internal server error",
+      });
+      expect(JSON.stringify(errJson)).not.toContain("private-verify.internal");
+      expect(JSON.stringify(errJson)).not.toContain("secret_diag_token");
+      expect(stderrSpy).toHaveBeenCalled();
+
+      // Malformed request target (invalid URL) returns 400 invalid_request_url instead of 500
+      const rawResponse = await new Promise<string>((resolve, reject) => {
+        const socket = createConnection({ host: "127.0.0.1", port: srv.port }, () => {
+          socket.write("GET //[::1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        });
+        let data = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => {
+          data += chunk;
+        });
+        socket.on("end", () => resolve(data));
+        socket.on("error", reject);
+      });
+      expect(rawResponse).toContain("HTTP/1.1 400");
+      expect(rawResponse).toContain("invalid_request_url");
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it("rejects oversized Content-Length upfront with Connection: close and cancels paymentGate on client disconnect", async () => {
+    let observedSignal: AbortSignal | undefined;
+    let signalAborted = false;
+    let resolveGate!: () => void;
+    const slowGate: PaymentGateHandler = (ctx) => {
+      observedSignal = ctx.signal;
+      ctx.signal?.addEventListener("abort", () => {
+        signalAborted = true;
+      });
+      return new Promise((resolve) => {
+        resolveGate = () => resolve({ action: "allow" });
+      });
+    };
+
+    const srv = await startTestServer(slowGate);
+    closers.push(srv.close);
+
+    // Upfront Content-Length > MAX_MCP_BODY_BYTES returns 413 + Connection: close immediately without reading body
+    const upfront413 = await new Promise<{ statusCode: number; connection: string | undefined }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/mcp",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(MAX_MCP_BODY_BYTES + 10_000),
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => {
+            resolve({
+              statusCode: res.statusCode ?? 0,
+              connection: res.headers.connection,
+            });
+          });
+        }
+      );
+      req.on("error", () => {
+        // Expected socket close after 413 Connection: close if client hasn't finished writing
+      });
+      req.flushHeaders();
+      req.on("close", () => {
+        // Wait for response callback
+      });
+      setTimeout(() => reject(new Error("Timed out waiting for upfront 413")), 3_000);
+    });
+    expect(upfront413.statusCode).toBe(413);
+    expect(upfront413.connection).toBe("close");
+
+    // Chunked oversized upload (no Content-Length) returns 413 + Connection: close mid-stream
+    const chunked413 = await new Promise<{ statusCode: number; connection: string | undefined }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: srv.port,
+          path: "/mcp",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Transfer-Encoding": "chunked",
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => {
+            resolve({
+              statusCode: res.statusCode ?? 0,
+              connection: res.headers.connection,
+            });
+          });
+        }
+      );
+      req.on("error", () => {
+        // Expected once server closes connection after 413
+      });
+      req.write(`{"pad":"${"a".repeat(MAX_MCP_BODY_BYTES + 4096)}`);
+      setTimeout(() => reject(new Error("Timed out waiting for chunked 413")), 3_000);
+    });
+    expect(chunked413.statusCode).toBe(413);
+    expect(chunked413.connection).toBe("close");
+
+    // Client disconnect during paymentGate aborts context.signal and skips MCP dispatch
+    await new Promise<void>((resolve) => {
+      const socket = createConnection({ host: "127.0.0.1", port: srv.port }, () => {
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "3209100000" } },
+        });
+        socket.write(
+          `POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+        );
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 40);
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(observedSignal).toBeDefined();
+    expect(signalAborted).toBe(true);
+    expect(observedSignal?.aborted).toBe(true);
+    resolveGate();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  it("caches tools/list JSON schemas across repeated discovery requests and configures tight server timeouts", async () => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    const listToolsSpy = vi.spyOn(srv.registry, "listTools");
+    try {
+      const first = await fetch(`${srv.baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+      expect(first.status).toBe(200);
+
+      const second = await fetch(`${srv.baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      });
+      expect(second.status).toBe(200);
+      expect(listToolsSpy).not.toHaveBeenCalled();
+    } finally {
+      listToolsSpy.mockRestore();
+    }
+
+    expect(srv.server.headersTimeout).toBe(10_000);
+    expect(srv.server.requestTimeout).toBe(30_000);
+    expect(srv.server.keepAliveTimeout).toBe(5_000);
   });
 });

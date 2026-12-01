@@ -31,13 +31,12 @@ gcloud storage buckets update "gs://${PROJECT_ID}-paidmcp-ledger" --retention-pe
 ```
 
 ### 1.2 Provision Secrets in Secret Manager
-Store each secret cleanly (never bake into Docker images or `llms.txt`):
+Store each secret cleanly (never bake into Docker images or `llms.txt`). Only provision `GEMINI_API_KEY` if opting out of Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=false`):
 ```powershell
 foreach ($name in @(
   "STRIPE_SECRET_KEY",
   "MPP_SECRET_KEY",
   "MCP_MARKETPLACE_API_KEY",
-  "GEMINI_API_KEY",
   "RESEND_API_KEY",
   "GITHUB_TOKEN"
 )) {
@@ -45,6 +44,44 @@ foreach ($name in @(
 }
 # Populate each value:
 # "sk_live_..." | gcloud secrets versions add STRIPE_SECRET_KEY --data-file=-
+```
+
+### 1.3 Provision Least-Privilege Service Accounts & Scoped IAM Bindings
+Never deploy Cloud Run workloads under the default Compute Engine service account. Separate Plane 1 (untrusted external MCP requests) from Plane 2 (snapshot publication, Vertex AI repair, GitHub PRs, dead-letter alerts) and Cloud Scheduler:
+```powershell
+$PLANE1_SA = "paidmcp-plane1-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+$PLANE2_SA = "paidmcp-plane2-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+$SCHEDULER_SA = "paidmcp-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create paidmcp-plane1-sa --display-name="PaidMCP Plane 1 Runtime"
+gcloud iam service-accounts create paidmcp-plane2-sa --display-name="PaidMCP Plane 2 Supervisor"
+gcloud iam service-accounts create paidmcp-scheduler --display-name="PaidMCP Daily Scheduler"
+
+# Plane 1 per-bucket bindings: read-only snapshots, append-only settlement ledger
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-paidmcp-snapshots" `
+  --member="serviceAccount:${PLANE1_SA}" --role="roles/storage.objectViewer"
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-paidmcp-ledger" `
+  --member="serviceAccount:${PLANE1_SA}" --role="roles/storage.objectCreator"
+
+# Plane 1 per-secret bindings: payment rails ONLY (zero access to GITHUB_TOKEN or RESEND_API_KEY)
+foreach ($secret in @("STRIPE_SECRET_KEY", "MPP_SECRET_KEY", "MCP_MARKETPLACE_API_KEY")) {
+  gcloud secrets add-iam-policy-binding $secret `
+    --member="serviceAccount:${PLANE1_SA}" --role="roles/secretmanager.secretAccessor"
+}
+
+# Plane 2 per-bucket binding: snapshot publication ONLY (zero access to settlement ledger)
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-paidmcp-snapshots" `
+  --member="serviceAccount:${PLANE2_SA}" --role="roles/storage.objectUser"
+
+# Plane 2 per-secret bindings: supervisor alerting & PRs ONLY (zero access to payment secrets)
+foreach ($secret in @("RESEND_API_KEY", "GITHUB_TOKEN")) {
+  gcloud secrets add-iam-policy-binding $secret `
+    --member="serviceAccount:${PLANE2_SA}" --role="roles/secretmanager.secretAccessor"
+}
+
+# Plane 2 Vertex AI inference (billed project IAM; zero consumer login wrapping)
+gcloud projects add-iam-policy-binding $PROJECT_ID `
+  --member="serviceAccount:${PLANE2_SA}" --role="roles/aiplatform.user"
 ```
 
 ---
@@ -63,6 +100,7 @@ gcloud run deploy paidmcp-api `
   --image=$PLANE1_IMAGE `
   --region=$REGION `
   --platform=managed `
+  --service-account=$PLANE1_SA `
   --allow-unauthenticated `
   --port=8080 `
   --min-instances=0 `
@@ -81,8 +119,9 @@ foreach ($pack in @("tariff", "validate", "sanctions", "planning")) {
   gcloud run deploy "paidmcp-${pack}" `
     --image=$PLANE1_IMAGE `
     --region=$REGION `
+    --service-account=$PLANE1_SA `
     --allow-unauthenticated `
-    --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=${pack},HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=https://${pack}.paidmcp.dev,X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
+    --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=${pack},HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=https://${pack}.paidmcp.dev,X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,MCP_MARKETPLACE_VERIFY_URL=https://api.mcpmarketplace.example/v1/verify,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
     --set-secrets="STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
 }
 ```
@@ -98,11 +137,18 @@ gcloud builds submit --config=supervisor/cloudbuild.yaml --substitutions="_IMAGE
 gcloud run jobs deploy paidmcp-supervisor `
   --image=$PLANE2_IMAGE `
   --region=$REGION `
+  --service-account=$PLANE2_SA `
   --tasks=1 `
   --max-retries=0 `
   --task-timeout=15m `
-  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=your-org/PaidMCP,DEAD_LETTER_ALERT_EMAIL=ops@paidmcp.dev" `
-  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,RESEND_API_KEY=RESEND_API_KEY:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest"
+  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=your-org/PaidMCP,DEAD_LETTER_EMAIL=ops@paidmcp.dev" `
+  --set-secrets="RESEND_API_KEY=RESEND_API_KEY:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest"
+
+# Scope scheduler invoker permission strictly to the supervisor job
+gcloud run jobs add-iam-policy-binding paidmcp-supervisor `
+  --region=$REGION `
+  --member="serviceAccount:${SCHEDULER_SA}" `
+  --role="roles/run.invoker"
 
 gcloud scheduler jobs create http paidmcp-daily-supervisor `
   --location=$REGION `
@@ -110,7 +156,7 @@ gcloud scheduler jobs create http paidmcp-daily-supervisor `
   --time-zone="Etc/UTC" `
   --uri="https://${REGION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT_ID}/jobs/paidmcp-supervisor:run" `
   --http-method=POST `
-  --oauth-service-account-email="paidmcp-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
+  --oauth-service-account-email=$SCHEDULER_SA
 ```
 
 ---

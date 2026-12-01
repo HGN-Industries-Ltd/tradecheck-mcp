@@ -1,13 +1,21 @@
 import { z } from "zod";
-import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
+import {
+  SnapshotIntegrityError,
+  type ReadOnlySnapshotStore,
+} from "../../storage/snapshot_store.js";
 import {
   FhirUkCoreProfileSchema,
+  MAX_POINTER_LENGTH,
+  MAX_TRAVERSAL_DEPTH,
+  MAX_VALIDATION_ISSUES,
   ValidateFhirUkCoreOutputSchema,
   type FhirUkCoreProfile,
   type ValidateFhirUkCoreInput,
   type ValidateFhirUkCoreOutput,
   type ValidationIssue,
 } from "./schemas.js";
+
+const MAX_ODS_PATTERN_LENGTH = 128;
 
 const TEN_DIGITS_RE = /^\d{10}$/;
 const FHIR_RESOURCE_TYPE_RE = /^[A-Z][A-Za-z]+$/;
@@ -70,6 +78,214 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function escapePointerSegment(segment: string): string {
+  return segment.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function truncatePointer(pointer: string): string {
+  return pointer.length > MAX_POINTER_LENGTH
+    ? `${pointer.slice(0, MAX_POINTER_LENGTH - 3)}...`
+    : pointer;
+}
+
+function appendPointerSegment(basePointer: string, segment: string): string {
+  if (basePointer.length >= MAX_POINTER_LENGTH) {
+    return basePointer.endsWith("...")
+      ? basePointer
+      : `${basePointer.slice(0, MAX_POINTER_LENGTH - 3)}...`;
+  }
+  const remaining = MAX_POINTER_LENGTH - basePointer.length;
+  const boundedSegment = segment.length > remaining ? segment.slice(0, remaining) : segment;
+  return truncatePointer(`${basePointer}/${escapePointerSegment(boundedSegment)}`);
+}
+
+function formatUnknownValue(value: unknown): string {
+  if (value === undefined) {
+    return "";
+  }
+  if (value === null) {
+    return "null";
+  }
+  if (typeof value === "string") {
+    return value.length > 128 ? `${value.slice(0, 125)}...` : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (typeof value === "symbol") {
+    return value.description ?? "symbol";
+  }
+  return Array.isArray(value) ? "[array]" : "[object]";
+}
+
+function compileSafeOdsRegex(pattern: string): RegExp {
+  if (pattern.length === 0 || pattern.length > MAX_ODS_PATTERN_LENGTH) {
+    throw new SnapshotIntegrityError(
+      `Unsafe odsCodePattern length (${pattern.length}); must be 1..${MAX_ODS_PATTERN_LENGTH} characters.`
+    );
+  }
+
+  const groupStack: Array<{ hasQuantifierOrAlternation: boolean }> = [];
+  let inCharClass = false;
+  let lastClosedGroupHadQuantifierOrAlt = false;
+  let prevWasQuantifier = false;
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next === undefined) {
+        throw new SnapshotIntegrityError("Unsafe odsCodePattern: trailing escape character.");
+      }
+      if (next >= "1" && next <= "9" && !inCharClass) {
+        throw new SnapshotIntegrityError(
+          "Unsafe odsCodePattern: regex backreferences are not permitted."
+        );
+      }
+      i += 1;
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      inCharClass = true;
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === "(") {
+      if (pattern[i + 1] === "?") {
+        const next = pattern[i + 2];
+        if (next === "=" || next === "!" || next === "<") {
+          throw new SnapshotIntegrityError(
+            "Unsafe odsCodePattern: regex lookarounds are not permitted."
+          );
+        }
+        if (next === ":") {
+          i += 2;
+        }
+      }
+      groupStack.push({ hasQuantifierOrAlternation: false });
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === ")") {
+      const frame = groupStack.pop();
+      lastClosedGroupHadQuantifierOrAlt = frame?.hasQuantifierOrAlternation ?? false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === "|") {
+      for (const frame of groupStack) {
+        frame.hasQuantifierOrAlternation = true;
+      }
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === "*" || ch === "+" || ch === "{") {
+      if (lastClosedGroupHadQuantifierOrAlt || prevWasQuantifier) {
+        throw new SnapshotIntegrityError(
+          `Unsafe odsCodePattern '${pattern}': nested or consecutive quantifiers are not permitted.`
+        );
+      }
+      for (const frame of groupStack) {
+        frame.hasQuantifierOrAlternation = true;
+      }
+      if (ch === "{") {
+        const closeBrace = pattern.indexOf("}", i + 1);
+        if (closeBrace !== -1) {
+          i = closeBrace;
+        }
+      }
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = true;
+      continue;
+    }
+
+    if (ch === "?") {
+      if (!prevWasQuantifier) {
+        for (const frame of groupStack) {
+          frame.hasQuantifierOrAlternation = true;
+        }
+      }
+      lastClosedGroupHadQuantifierOrAlt = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+
+    lastClosedGroupHadQuantifierOrAlt = false;
+    prevWasQuantifier = false;
+  }
+
+  try {
+    return new RegExp(pattern);
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SnapshotIntegrityError(`Invalid odsCodePattern regex '${pattern}': ${detail}`);
+  }
+}
+
+interface BoundedIssueCollector {
+  add(issue: ValidationIssue): void;
+  isTruncated(): boolean;
+  finalize(): ValidationIssue[];
+}
+
+function createFhirIssueCollector(): BoundedIssueCollector {
+  const issues: ValidationIssue[] = [];
+  let truncated = false;
+  let droppedError = false;
+
+  return {
+    add(issue: ValidationIssue): void {
+      const sanitized: ValidationIssue = {
+        ...issue,
+        pointer: truncatePointer(issue.pointer),
+      };
+      if (issues.length < MAX_VALIDATION_ISSUES) {
+        issues.push(sanitized);
+        return;
+      }
+      if (!truncated) {
+        truncated = true;
+        const displaced = issues[MAX_VALIDATION_ISSUES - 1];
+        if (displaced?.severity === "error") {
+          droppedError = true;
+        }
+      }
+      if (sanitized.severity === "error") {
+        droppedError = true;
+      }
+      issues[MAX_VALIDATION_ISSUES - 1] = {
+        pointer: "/",
+        severity: droppedError ? "error" : "warning",
+        ruleId: "fhir.issues_truncated",
+        message: `Validation issue limit (${MAX_VALIDATION_ISSUES}) reached; additional issues were truncated.`,
+      };
+    },
+    isTruncated(): boolean {
+      return truncated;
+    },
+    finalize(): ValidationIssue[] {
+      return issues;
+    },
+  };
+}
+
 function isNonEmptyFieldValue(value: unknown): boolean {
   if (value === undefined || value === null) {
     return false;
@@ -113,11 +329,24 @@ function isValidFhirDate(value: string): boolean {
 function validateCodingsRecursive(
   node: unknown,
   pointer: string,
+  depth: number,
   rules: UkCoreRulePack,
   visited: WeakSet<object>,
-  issues: ValidationIssue[]
+  collector: BoundedIssueCollector
 ): void {
+  if (collector.isTruncated()) {
+    return;
+  }
   if (typeof node !== "object" || node === null) {
+    return;
+  }
+  if (depth > MAX_TRAVERSAL_DEPTH) {
+    collector.add({
+      pointer: pointer === "" ? "/" : pointer,
+      severity: "error",
+      ruleId: "fhir.max_traversal_depth_exceeded",
+      message: `Resource nesting exceeded maximum traversal depth of ${MAX_TRAVERSAL_DEPTH}.`,
+    });
     return;
   }
   if (visited.has(node)) {
@@ -127,7 +356,17 @@ function validateCodingsRecursive(
 
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
-      validateCodingsRecursive(node[i], `${pointer}/${i}`, rules, visited, issues);
+      if (collector.isTruncated()) {
+        return;
+      }
+      validateCodingsRecursive(
+        node[i],
+        appendPointerSegment(pointer, String(i)),
+        depth + 1,
+        rules,
+        visited,
+        collector
+      );
     }
     return;
   }
@@ -135,9 +374,9 @@ function validateCodingsRecursive(
   const record = node as Record<string, unknown>;
   if (Object.prototype.hasOwnProperty.call(record, "coding")) {
     const codingVal = record["coding"];
-    const codingPointer = `${pointer}/coding`;
+    const codingPointer = appendPointerSegment(pointer, "coding");
     if (!Array.isArray(codingVal)) {
-      issues.push({
+      collector.add({
         pointer: codingPointer,
         severity: "error",
         ruleId: "fhir.invalid_coding_array",
@@ -145,10 +384,13 @@ function validateCodingsRecursive(
       });
     } else {
       for (let i = 0; i < codingVal.length; i += 1) {
+        if (collector.isTruncated()) {
+          return;
+        }
         const entry = codingVal[i];
-        const entryPointer = `${codingPointer}/${i}`;
+        const entryPointer = appendPointerSegment(codingPointer, String(i));
         if (!isPlainRecord(entry)) {
-          issues.push({
+          collector.add({
             pointer: entryPointer,
             severity: "error",
             ruleId: "fhir.invalid_coding_entry",
@@ -161,8 +403,8 @@ function validateCodingsRecursive(
         const code = entry["code"];
 
         if (typeof code !== "string" || code.trim().length === 0) {
-          issues.push({
-            pointer: `${entryPointer}/code`,
+          collector.add({
+            pointer: appendPointerSegment(entryPointer, "code"),
             severity: "error",
             ruleId: "fhir.missing_coding_code",
             message: "FHIR Coding entry must include a non-empty string 'code'.",
@@ -170,8 +412,8 @@ function validateCodingsRecursive(
         }
 
         if (typeof system !== "string" || system.trim().length === 0) {
-          issues.push({
-            pointer: `${entryPointer}/system`,
+          collector.add({
+            pointer: appendPointerSegment(entryPointer, "system"),
             severity: "error",
             ruleId: "ukcore.missing_coding_system",
             message: "FHIR Coding entry must include a canonical 'system' URI.",
@@ -180,8 +422,8 @@ function validateCodingsRecursive(
         }
 
         if (!URI_RE.test(system)) {
-          issues.push({
-            pointer: `${entryPointer}/system`,
+          collector.add({
+            pointer: appendPointerSegment(entryPointer, "system"),
             severity: "error",
             ruleId: "fhir.invalid_coding_system_uri",
             message: `Coding.system '${system}' is not a valid absolute URI.`,
@@ -192,15 +434,15 @@ function validateCodingsRecursive(
         const lowerSystem = system.toLowerCase();
         if (lowerSystem.includes("snomed")) {
           if (system !== rules.snomedSystem) {
-            issues.push({
-              pointer: `${entryPointer}/system`,
+            collector.add({
+              pointer: appendPointerSegment(entryPointer, "system"),
               severity: "error",
               ruleId: "ukcore.invalid_snomed_system_uri",
               message: `SNOMED CT Coding.system must be exact canonical URI '${rules.snomedSystem}', got '${system}'.`,
             });
           } else if (typeof code === "string" && !SNOMED_CODE_RE.test(code)) {
-            issues.push({
-              pointer: `${entryPointer}/code`,
+            collector.add({
+              pointer: appendPointerSegment(entryPointer, "code"),
               severity: "error",
               ruleId: "ukcore.invalid_snomed_code",
               message: `SNOMED CT code '${code}' must be a 6-18 digit SCTID.`,
@@ -208,15 +450,15 @@ function validateCodingsRecursive(
           }
         } else if (lowerSystem.includes("dmd.nhs.uk")) {
           if (system !== rules.dmdSystem) {
-            issues.push({
-              pointer: `${entryPointer}/system`,
+            collector.add({
+              pointer: appendPointerSegment(entryPointer, "system"),
               severity: "error",
               ruleId: "ukcore.invalid_dmd_system_uri",
               message: `NHS dm+d Coding.system must be exact canonical URI '${rules.dmdSystem}', got '${system}'.`,
             });
           } else if (typeof code === "string" && !SNOMED_CODE_RE.test(code)) {
-            issues.push({
-              pointer: `${entryPointer}/code`,
+            collector.add({
+              pointer: appendPointerSegment(entryPointer, "code"),
               severity: "error",
               ruleId: "ukcore.invalid_dmd_code",
               message: `NHS dm+d code '${code}' must be a 6-18 digit numeric identifier.`,
@@ -228,10 +470,20 @@ function validateCodingsRecursive(
   }
 
   for (const [key, child] of Object.entries(record)) {
+    if (collector.isTruncated()) {
+      return;
+    }
     if (key === "coding") {
       continue;
     }
-    validateCodingsRecursive(child, `${pointer}/${key}`, rules, visited, issues);
+    validateCodingsRecursive(
+      child,
+      appendPointerSegment(pointer, key),
+      depth + 1,
+      rules,
+      visited,
+      collector
+    );
   }
 }
 
@@ -253,7 +505,7 @@ export class FhirUkCoreValidatorEngine {
     }
 
     const resource = input.resource;
-    const issues: ValidationIssue[] = [];
+    const collector = createFhirIssueCollector();
     const checksExecuted: string[] = [];
 
     checksExecuted.push("fhir.resource_type");
@@ -264,21 +516,21 @@ export class FhirUkCoreValidatorEngine {
         : null;
 
     if (resourceType === null) {
-      issues.push({
+      collector.add({
         pointer: "/resourceType",
         severity: "error",
         ruleId: "fhir.missing_resource_type",
         message: "FHIR resource must declare a non-empty string 'resourceType'.",
       });
     } else if (!FHIR_RESOURCE_TYPE_RE.test(resourceType)) {
-      issues.push({
+      collector.add({
         pointer: "/resourceType",
         severity: "error",
         ruleId: "fhir.invalid_resource_type",
         message: `FHIR resourceType '${resourceType}' must be a valid PascalCase resource name.`,
       });
     } else if (profileRule.resourceType !== null && resourceType !== profileRule.resourceType) {
-      issues.push({
+      collector.add({
         pointer: "/resourceType",
         severity: "error",
         ruleId: "ukcore.resource_type_mismatch",
@@ -292,8 +544,8 @@ export class FhirUkCoreValidatorEngine {
         continue;
       }
       if (!Object.prototype.hasOwnProperty.call(resource, field) || !isNonEmptyFieldValue(resource[field])) {
-        issues.push({
-          pointer: `/${field}`,
+        collector.add({
+          pointer: appendPointerSegment("", field),
           severity: "error",
           ruleId: "ukcore.missing_required_field",
           message: `Profile '${input.profile}' requires non-empty field '${field}'.`,
@@ -303,7 +555,7 @@ export class FhirUkCoreValidatorEngine {
 
     const rawIdentifier = resource["identifier"];
     if (rawIdentifier !== undefined && !Array.isArray(rawIdentifier)) {
-      issues.push({
+      collector.add({
         pointer: "/identifier",
         severity: "error",
         ruleId: "fhir.invalid_identifier_array",
@@ -324,17 +576,17 @@ export class FhirUkCoreValidatorEngine {
           foundNhsSystem = true;
           const value = entry["value"];
           if (typeof value !== "string" || !validateNhsNumber(value)) {
-            issues.push({
+            collector.add({
               pointer: `/identifier/${i}/value`,
               severity: "error",
               ruleId: "ukcore.invalid_nhs_number_checksum",
-              message: `NHS Number '${String(value ?? "")}' failed 10-digit Modulus-11 check digit validation.`,
+              message: `NHS Number '${formatUnknownValue(value)}' failed 10-digit Modulus-11 check digit validation.`,
             });
           }
         }
       }
       if (!foundNhsSystem) {
-        issues.push({
+        collector.add({
           pointer: "/identifier",
           severity: "error",
           ruleId: "ukcore.missing_nhs_number_system",
@@ -348,11 +600,11 @@ export class FhirUkCoreValidatorEngine {
       const gender = resource["gender"];
       if (gender !== undefined) {
         if (typeof gender !== "string" || !profileRule.allowedGender.includes(gender)) {
-          issues.push({
+          collector.add({
             pointer: "/gender",
             severity: "error",
             ruleId: "ukcore.invalid_administrative_gender",
-            message: `Patient.gender must be one of [${profileRule.allowedGender.join(", ")}], got '${String(gender)}'.`,
+            message: `Patient.gender must be one of [${profileRule.allowedGender.join(", ")}], got '${formatUnknownValue(gender)}'.`,
           });
         }
       }
@@ -362,11 +614,11 @@ export class FhirUkCoreValidatorEngine {
       checksExecuted.push("ukcore.patient.birth_date");
       const birthDate = resource["birthDate"];
       if (typeof birthDate !== "string" || !isValidFhirDate(birthDate)) {
-        issues.push({
+        collector.add({
           pointer: "/birthDate",
           severity: "error",
           ruleId: "ukcore.invalid_birth_date",
-          message: `Patient.birthDate '${String(birthDate)}' must be a valid FHIR date (YYYY, YYYY-MM, or YYYY-MM-DD).`,
+          message: `Patient.birthDate '${formatUnknownValue(birthDate)}' must be a valid FHIR date (YYYY, YYYY-MM, or YYYY-MM-DD).`,
         });
       }
     }
@@ -383,17 +635,17 @@ export class FhirUkCoreValidatorEngine {
           foundOdsSystem = true;
           const value = entry["value"];
           if (typeof value !== "string" || !odsRegex.test(value)) {
-            issues.push({
+            collector.add({
               pointer: `/identifier/${i}/value`,
               severity: "error",
               ruleId: "ukcore.invalid_ods_code",
-              message: `ODS organization code '${String(value ?? "")}' must match ${rules.odsCodePattern}.`,
+              message: `ODS organization code '${formatUnknownValue(value)}' must match ${rules.odsCodePattern}.`,
             });
           }
         }
       }
       if (!foundOdsSystem) {
-        issues.push({
+        collector.add({
           pointer: "/identifier",
           severity: "error",
           ruleId: "ukcore.missing_ods_system",
@@ -420,17 +672,17 @@ export class FhirUkCoreValidatorEngine {
           foundAcceptedSystem = true;
           const value = entry["value"];
           if (typeof value !== "string" || !PRACTITIONER_ID_VALUE_RE.test(value)) {
-            issues.push({
+            collector.add({
               pointer: `/identifier/${i}/value`,
               severity: "error",
               ruleId: "ukcore.invalid_practitioner_identifier",
-              message: `Practitioner identifier value '${String(value ?? "")}' for system '${system}' is invalid.`,
+              message: `Practitioner identifier value '${formatUnknownValue(value)}' for system '${system}' is invalid.`,
             });
           }
         }
       }
       if (!foundAcceptedSystem) {
-        issues.push({
+        collector.add({
           pointer: "/identifier",
           severity: "error",
           ruleId: "ukcore.missing_practitioner_identifier",
@@ -440,8 +692,9 @@ export class FhirUkCoreValidatorEngine {
     }
 
     checksExecuted.push("ukcore.coding_terminology");
-    validateCodingsRecursive(resource, "", rules, new WeakSet<object>(), issues);
+    validateCodingsRecursive(resource, "", 0, rules, new WeakSet<object>(), collector);
 
+    const issues = collector.finalize();
     const valid = issues.every((issue) => issue.severity !== "error");
 
     return ValidateFhirUkCoreOutputSchema.parse({
@@ -474,7 +727,7 @@ export class FhirUkCoreValidatorEngine {
 
     const record = this.store.getValidationRulePack("ukcore_fhir_r4");
     const rules = UkCoreRulePackSchema.parse(record.schema);
-    const odsRegex = new RegExp(rules.odsCodePattern);
+    const odsRegex = compileSafeOdsRegex(rules.odsCodePattern);
     this.cachedSnapshotSha256 = snapshotSha256;
     this.cachedRules = rules;
     this.cachedOdsRegex = odsRegex;

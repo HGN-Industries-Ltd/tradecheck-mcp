@@ -1,8 +1,12 @@
 import { z } from "zod";
 
+export const MAX_VALIDATION_ISSUES = 200;
+export const MAX_POINTER_LENGTH = 512;
+export const MAX_TRAVERSAL_DEPTH = 64;
+
 export const ValidationIssueSchema = z
   .object({
-    pointer: z.string(),
+    pointer: z.string().max(MAX_POINTER_LENGTH),
     severity: z.enum(["error", "warning"]),
     ruleId: z.string(),
     message: z.string(),
@@ -26,7 +30,7 @@ export const ValidateOpenApiOutputSchema = z
     openApiVersion: z.string().nullable(),
     errorCount: z.number().int().nonnegative(),
     warningCount: z.number().int().nonnegative(),
-    issues: z.array(ValidationIssueSchema),
+    issues: z.array(ValidationIssueSchema).max(MAX_VALIDATION_ISSUES),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
   })
   .strict();
@@ -56,7 +60,7 @@ export const ValidateFhirUkCoreOutputSchema = z
     valid: z.boolean(),
     resourceType: z.string().nullable(),
     profile: FhirUkCoreProfileSchema,
-    issues: z.array(ValidationIssueSchema),
+    issues: z.array(ValidationIssueSchema).max(MAX_VALIDATION_ISSUES),
     checksExecuted: z.array(z.string()),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
   })
