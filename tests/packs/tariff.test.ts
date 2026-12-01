@@ -3,12 +3,18 @@ import { ReadOnlySnapshotStore, SnapshotMissError } from "../../src/storage/snap
 import { DeterministicToolRegistry } from "../../src/tools/registry.js";
 import {
   CurrencyMismatchError,
+  FreightLandedCostBatchInputSchema,
+  FreightLandedCostBatchOutputSchema,
   FreightLandedCostInputSchema,
   FreightLandedCostOutputSchema,
+  TariffLookupBatchInputSchema,
+  TariffLookupBatchOutputSchema,
   TariffLookupInputSchema,
   TariffLookupOutputSchema,
   calculateFreightLandedCost,
+  calculateFreightLandedCostBatch,
   lookupTariff,
+  lookupTariffBatch,
   registerTariffPack,
 } from "../../src/packs/tariff/index.js";
 
@@ -373,9 +379,16 @@ describe("Pack 1 (tariff): UK/US Harmonized Tariff & Freight Duty Engine", () =>
       const registry = new DeterministicToolRegistry();
       registerTariffPack(registry, store);
 
-      expect(registry.listNames()).toEqual(["freight_landed_cost", "tariff_lookup"]);
+      expect(registry.listNames()).toEqual([
+        "freight_landed_cost",
+        "freight_landed_cost_batch",
+        "tariff_lookup",
+        "tariff_lookup_batch",
+      ]);
       expect(registry.getPriceUsd("tariff_lookup")).toBe(0.03);
       expect(registry.getPriceUsd("freight_landed_cost")).toBe(0.07);
+      expect(registry.getPriceUsd("tariff_lookup_batch")).toBe(0.75);
+      expect(registry.getPriceUsd("freight_landed_cost_batch")).toBe(1);
 
       const descriptors = registry.listTools();
       expect(descriptors.every((d) => d.packId === "tariff")).toBe(true);
@@ -446,6 +459,111 @@ describe("Pack 1 (tariff): UK/US Harmonized Tariff & Freight Duty Engine", () =>
           transportMode: "AIR",
         })
       ).toThrow();
+    });
+  });
+
+  describe("bulk tariff & landed-cost tools (Stripe MPP native)", () => {
+    it("executes tariff_lookup_batch for up to 25 mixed GB/US codes with partial-miss reporting and bounded schema", async () => {
+      const registry = new DeterministicToolRegistry();
+      registerTariffPack(registry, store);
+      const tool = registry.getTool("tariff_lookup_batch");
+      expect(tool.priceUsd).toBe(0.75);
+      expect(tool.packId).toBe("tariff");
+
+      const batchOut = TariffLookupBatchOutputSchema.parse(
+        lookupTariffBatch(store, {
+          items: [
+            { jurisdiction: "GB", code: "3209100000" },
+            { jurisdiction: "US", code: "7606.12.30.30" },
+            { jurisdiction: "GB", code: "3209100000" },
+            { jurisdiction: "GB", code: "9999999999" },
+          ],
+        })
+      );
+
+      expect(batchOut.totalRequested).toBe(4);
+      expect(batchOut.foundCount).toBe(3);
+      expect(batchOut.notFoundCount).toBe(1);
+      expect(batchOut.results[0]).toMatchObject({ ok: true, index: 0, jurisdiction: "GB" });
+      expect(batchOut.results[1]).toMatchObject({ ok: true, index: 1, jurisdiction: "US" });
+      expect(batchOut.results[2]).toMatchObject({ ok: true, index: 2, jurisdiction: "GB" });
+      expect(batchOut.results[3]).toMatchObject({ ok: false, index: 3, jurisdiction: "GB" });
+
+      expect(() => TariffLookupBatchInputSchema.parse({ items: [] })).toThrow();
+      const tooMany = Array.from({ length: 26 }, () => ({ jurisdiction: "GB" as const, code: "3209100000" }));
+      expect(() => TariffLookupBatchInputSchema.parse({ items: tooMany })).toThrow();
+    });
+
+    it("executes freight_landed_cost_batch for up to 20 shipments with per-row error isolation and bounded schema", async () => {
+      const registry = new DeterministicToolRegistry();
+      registerTariffPack(registry, store);
+      const tool = registry.getTool("freight_landed_cost_batch");
+      expect(tool.priceUsd).toBe(1);
+      expect(tool.packId).toBe("tariff");
+
+      const batchOut = FreightLandedCostBatchOutputSchema.parse(
+        calculateFreightLandedCostBatch(store, {
+          items: [
+            {
+              originIso2: "GB",
+              destination: "US",
+              code: "7606.12.30.30",
+              customsValue: 10000,
+              freightCost: 500,
+              insuranceCost: 100,
+              currency: "USD",
+              incoterm: "FOB",
+              transportMode: "AIR",
+            },
+            {
+              originIso2: "DE",
+              destination: "GB",
+              code: "3209100000",
+              customsValue: 1000,
+              freightCost: 50,
+              insuranceCost: 0,
+              currency: "USD",
+              incoterm: "FOB",
+              transportMode: "ROAD",
+            },
+            {
+              originIso2: "GB",
+              destination: "US",
+              code: "9999.99.99.99",
+              customsValue: 1000,
+              freightCost: 0,
+              insuranceCost: 0,
+              currency: "USD",
+              incoterm: "FOB",
+              transportMode: "AIR",
+            },
+          ],
+        })
+      );
+
+      expect(batchOut.totalRequested).toBe(3);
+      expect(batchOut.succeededCount).toBe(1);
+      expect(batchOut.failedCount).toBe(2);
+      expect(batchOut.results[0]).toMatchObject({ ok: true, index: 0 });
+      if (batchOut.results[0]?.ok) {
+        expect(batchOut.results[0].data.totalTaxesAndDuties).toBe(1334.64);
+      }
+      expect(batchOut.results[1]).toMatchObject({ ok: false, index: 1 });
+      expect(batchOut.results[2]).toMatchObject({ ok: false, index: 2 });
+
+      expect(() => FreightLandedCostBatchInputSchema.parse({ items: [] })).toThrow();
+      const tooMany = Array.from({ length: 21 }, () => ({
+        originIso2: "GB",
+        destination: "US" as const,
+        code: "7606.12.30.30",
+        customsValue: 100,
+        freightCost: 0,
+        insuranceCost: 0,
+        currency: "USD" as const,
+        incoterm: "FOB" as const,
+        transportMode: "AIR" as const,
+      }));
+      expect(() => FreightLandedCostBatchInputSchema.parse({ items: tooMany })).toThrow();
     });
   });
 });

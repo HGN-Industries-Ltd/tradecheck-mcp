@@ -74,3 +74,92 @@ export const FreightLandedCostOutputSchema = z
   .strict();
 
 export type FreightLandedCostOutput = z.infer<typeof FreightLandedCostOutputSchema>;
+
+export const MAX_TARIFF_LOOKUP_BATCH_ITEMS = 25;
+export const MAX_FREIGHT_LANDED_COST_BATCH_ITEMS = 20;
+
+export const TariffLookupBatchInputSchema = z
+  .object({
+    items: z.array(TariffLookupInputSchema).min(1).max(MAX_TARIFF_LOOKUP_BATCH_ITEMS),
+  })
+  .strict();
+
+export type TariffLookupBatchInput = z.infer<typeof TariffLookupBatchInputSchema>;
+
+export const TariffLookupBatchItemResultSchema = z.discriminatedUnion("ok", [
+  z
+    .object({
+      ok: z.literal(true),
+      index: z.number().int().nonnegative(),
+      jurisdiction: z.enum(["GB", "US"]),
+      requestedCode: z.string(),
+      data: TariffLookupOutputSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      index: z.number().int().nonnegative(),
+      jurisdiction: z.enum(["GB", "US"]),
+      requestedCode: z.string(),
+      error: z.string(),
+    })
+    .strict(),
+]);
+
+export type TariffLookupBatchItemResult = z.infer<typeof TariffLookupBatchItemResultSchema>;
+
+export const TariffLookupBatchOutputSchema = z
+  .object({
+    totalRequested: z.number().int().positive(),
+    foundCount: z.number().int().nonnegative(),
+    notFoundCount: z.number().int().nonnegative(),
+    results: z.array(TariffLookupBatchItemResultSchema),
+    snapshotVersion: z.string(),
+    sourceTimestampUtc: z.string(),
+  })
+  .strict();
+
+export type TariffLookupBatchOutput = z.infer<typeof TariffLookupBatchOutputSchema>;
+
+export const FreightLandedCostBatchInputSchema = z
+  .object({
+    items: z.array(FreightLandedCostInputSchema).min(1).max(MAX_FREIGHT_LANDED_COST_BATCH_ITEMS),
+  })
+  .strict();
+
+export type FreightLandedCostBatchInput = z.infer<typeof FreightLandedCostBatchInputSchema>;
+
+export const FreightLandedCostBatchItemResultSchema = z.discriminatedUnion("ok", [
+  z
+    .object({
+      ok: z.literal(true),
+      index: z.number().int().nonnegative(),
+      data: FreightLandedCostOutputSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      index: z.number().int().nonnegative(),
+      error: z.string(),
+    })
+    .strict(),
+]);
+
+export type FreightLandedCostBatchItemResult = z.infer<
+  typeof FreightLandedCostBatchItemResultSchema
+>;
+
+export const FreightLandedCostBatchOutputSchema = z
+  .object({
+    totalRequested: z.number().int().positive(),
+    succeededCount: z.number().int().nonnegative(),
+    failedCount: z.number().int().nonnegative(),
+    results: z.array(FreightLandedCostBatchItemResultSchema),
+    snapshotVersion: z.string(),
+    sourceTimestampUtc: z.string(),
+  })
+  .strict();
+
+export type FreightLandedCostBatchOutput = z.infer<typeof FreightLandedCostBatchOutputSchema>;

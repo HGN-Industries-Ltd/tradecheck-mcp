@@ -68,7 +68,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(health.headers.get("cache-control")).toBe("no-store");
     const healthJson = (await health.json()) as { status: string; toolCount: number };
     expect(healthJson.status).toBe("ok");
-    expect(healthJson.toolCount).toBe(8);
+    expect(healthJson.toolCount).toBe(11);
 
     const llms = await fetch(`${srv.baseUrl}/llms.txt`);
     expect(llms.status).toBe(200);
@@ -167,7 +167,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string; inputSchema: { type: string } }> };
     };
-    expect(listJson.result.tools).toHaveLength(8);
+    expect(listJson.result.tools).toHaveLength(11);
     expect(listJson.result.tools[0]?.inputSchema.type).toBe("object");
 
     const callRes = await fetch(`${srv.baseUrl}/mcp`, {

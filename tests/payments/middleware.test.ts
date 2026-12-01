@@ -172,6 +172,29 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     expect(body.challenges.find((c) => c.rail === "x402")?.amountUsd).toBe(0.03);
     expect(body.challenges.find((c) => c.rail === "stripe_mpp")?.amountUsd).toBe(0.5);
 
+    // Bulk tools priced >= $0.50 advertise identical native pricing on both x402 and Stripe MPP
+    const bulkUnpaid = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "tariff_lookup_batch",
+          arguments: { items: [{ jurisdiction: "GB", code: "3209100000" }] },
+        },
+      }),
+    });
+    expect(bulkUnpaid.status).toBe(402);
+    const bulkBody = (await bulkUnpaid.json()) as {
+      priceUsd: number;
+      challenges: Array<{ rail: string; amountUsd: number }>;
+    };
+    expect(bulkBody.priceUsd).toBe(0.75);
+    expect(bulkBody.challenges.find((c) => c.rail === "x402")?.amountUsd).toBe(0.75);
+    expect(bulkBody.challenges.find((c) => c.rail === "stripe_mpp")?.amountUsd).toBe(0.75);
+
     const browserPost = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {

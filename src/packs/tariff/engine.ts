@@ -1,10 +1,17 @@
-import type {
-  ReadOnlySnapshotStore,
-  UsHtsRecord,
+import {
+  SnapshotMissError,
+  type ReadOnlySnapshotStore,
+  type UsHtsRecord,
 } from "../../storage/snapshot_store.js";
 import type {
+  FreightLandedCostBatchInput,
+  FreightLandedCostBatchItemResult,
+  FreightLandedCostBatchOutput,
   FreightLandedCostInput,
   FreightLandedCostOutput,
+  TariffLookupBatchInput,
+  TariffLookupBatchItemResult,
+  TariffLookupBatchOutput,
   TariffLookupInput,
   TariffLookupOutput,
   TariffRemedy,
@@ -320,5 +327,98 @@ function calculateUsLandedCost(
     deMinimisApplied: false,
     appliedRules,
     snapshotSha256,
+  };
+}
+
+export function lookupTariffBatch(
+  store: ReadOnlySnapshotStore,
+  input: TariffLookupBatchInput
+): TariffLookupBatchOutput {
+  const meta = store.getMetadata();
+  const memo = new Map<string, { ok: true; data: TariffLookupOutput } | { ok: false; error: string }>();
+  const results: TariffLookupBatchItemResult[] = [];
+  let foundCount = 0;
+  let notFoundCount = 0;
+
+  for (let index = 0; index < input.items.length; index += 1) {
+    const item = input.items[index]!;
+    const cacheKey = `${item.jurisdiction}:${item.code}`;
+    let outcome = memo.get(cacheKey);
+    if (!outcome) {
+      try {
+        outcome = { ok: true, data: lookupTariff(store, item) };
+      } catch (err) {
+        if (err instanceof SnapshotMissError) {
+          outcome = { ok: false, error: err.message };
+        } else {
+          throw err;
+        }
+      }
+      memo.set(cacheKey, outcome);
+    }
+
+    if (outcome.ok) {
+      foundCount += 1;
+      results.push({
+        ok: true,
+        index,
+        jurisdiction: item.jurisdiction,
+        requestedCode: item.code,
+        data: outcome.data,
+      });
+    } else {
+      notFoundCount += 1;
+      results.push({
+        ok: false,
+        index,
+        jurisdiction: item.jurisdiction,
+        requestedCode: item.code,
+        error: outcome.error,
+      });
+    }
+  }
+
+  return {
+    totalRequested: input.items.length,
+    foundCount,
+    notFoundCount,
+    results,
+    snapshotVersion: meta.schemaVersion,
+    sourceTimestampUtc: meta.builtAtUtc,
+  };
+}
+
+export function calculateFreightLandedCostBatch(
+  store: ReadOnlySnapshotStore,
+  input: FreightLandedCostBatchInput
+): FreightLandedCostBatchOutput {
+  const meta = store.getMetadata();
+  const results: FreightLandedCostBatchItemResult[] = [];
+  let succeededCount = 0;
+  let failedCount = 0;
+
+  for (let index = 0; index < input.items.length; index += 1) {
+    const item = input.items[index]!;
+    try {
+      const data = calculateFreightLandedCost(store, item);
+      succeededCount += 1;
+      results.push({ ok: true, index, data });
+    } catch (err) {
+      if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+        failedCount += 1;
+        results.push({ ok: false, index, error: err.message });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return {
+    totalRequested: input.items.length,
+    succeededCount,
+    failedCount,
+    results,
+    snapshotVersion: meta.schemaVersion,
+    sourceTimestampUtc: meta.builtAtUtc,
   };
 }

@@ -7,6 +7,9 @@ import { normalizeEntityText, scoreEntityName, sortNormalizedTokens } from "./ma
 import type {
   SanctionsMatch,
   SanctionsMatchBasis,
+  SanctionsScreenBatchInput,
+  SanctionsScreenBatchItemResult,
+  SanctionsScreenBatchOutput,
   SanctionsScreenInput,
   SanctionsScreenOutput,
   SanctionsSource,
@@ -18,6 +21,7 @@ import type {
 
 const HIGH_CONFIDENCE_BLOCK_THRESHOLD = 0.95;
 const MAX_SANCTIONS_MATCHES = 50;
+const MAX_SANCTIONS_BATCH_MATCHES_PER_ENTITY = 10;
 const ALL_SANCTIONS_SOURCES: readonly SanctionsSource[] = ["UK_FCDO", "US_OFAC"];
 
 interface CandidateEvaluation {
@@ -279,5 +283,60 @@ export function checkUkEntityCompliance(
     sanctionsHits,
     ruleTrace,
     snapshotSha256: store.getMetadata().sqliteSha256,
+  };
+}
+
+export function screenSanctionsBatch(
+  store: ReadOnlySnapshotStore,
+  input: SanctionsScreenBatchInput
+): SanctionsScreenBatchOutput {
+  const meta = store.getMetadata();
+  const memo = new Map<string, SanctionsScreenOutput>();
+  const results: SanctionsScreenBatchItemResult[] = [];
+  let flaggedCount = 0;
+  let clearCount = 0;
+
+  for (let index = 0; index < input.entities.length; index += 1) {
+    const queryName = input.entities[index]!;
+    const normalizedQuery = normalizeEntityText(queryName);
+    let screened = memo.get(normalizedQuery);
+    if (!screened) {
+      screened = screenSanctionsEntity(store, {
+        queryName,
+        entityType: input.entityType,
+        minMatchScore: input.minMatchScore,
+        sources: input.sources,
+      });
+      memo.set(normalizedQuery, screened);
+    }
+
+    const boundedMatches =
+      screened.matches.length > MAX_SANCTIONS_BATCH_MATCHES_PER_ENTITY
+        ? screened.matches.slice(0, MAX_SANCTIONS_BATCH_MATCHES_PER_ENTITY)
+        : screened.matches;
+
+    if (screened.matched) {
+      flaggedCount += 1;
+    } else {
+      clearCount += 1;
+    }
+
+    results.push({
+      index,
+      queryName,
+      normalizedQuery,
+      flagged: screened.matched,
+      highestScore: screened.highestScore,
+      matches: boundedMatches,
+    });
+  }
+
+  return {
+    totalScreened: input.entities.length,
+    flaggedCount,
+    clearCount,
+    results,
+    listSnapshotUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
   };
 }

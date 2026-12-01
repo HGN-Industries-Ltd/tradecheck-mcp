@@ -100,3 +100,42 @@ export const UkEntityComplianceOutputSchema = z
   .strict();
 
 export type UkEntityComplianceOutput = z.infer<typeof UkEntityComplianceOutputSchema>;
+
+export const MAX_SANCTIONS_BATCH_ENTITIES = 25;
+
+export const SanctionsScreenBatchInputSchema = z
+  .object({
+    entities: z.array(z.string().trim().min(2).max(200)).min(1).max(MAX_SANCTIONS_BATCH_ENTITIES),
+    entityType: SanctionsEntityTypeSchema.default("ANY"),
+    minMatchScore: z.number().min(0.7).max(1.0).default(0.85),
+    sources: z.array(SanctionsSourceSchema).min(1).max(2).default(["UK_FCDO", "US_OFAC"]),
+  })
+  .strict();
+
+export type SanctionsScreenBatchInput = z.infer<typeof SanctionsScreenBatchInputSchema>;
+
+export const SanctionsScreenBatchItemResultSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    queryName: z.string(),
+    normalizedQuery: z.string(),
+    flagged: z.boolean(),
+    highestScore: z.number().min(0).max(1),
+    matches: z.array(SanctionsMatchSchema),
+  })
+  .strict();
+
+export type SanctionsScreenBatchItemResult = z.infer<typeof SanctionsScreenBatchItemResultSchema>;
+
+export const SanctionsScreenBatchOutputSchema = z
+  .object({
+    totalScreened: z.number().int().positive(),
+    flaggedCount: z.number().int().nonnegative(),
+    clearCount: z.number().int().nonnegative(),
+    results: z.array(SanctionsScreenBatchItemResultSchema),
+    listSnapshotUtc: z.string().datetime(),
+    snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+export type SanctionsScreenBatchOutput = z.infer<typeof SanctionsScreenBatchOutputSchema>;

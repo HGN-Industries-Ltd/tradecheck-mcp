@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import {
+  SanctionsScreenBatchInputSchema,
+  SanctionsScreenBatchOutputSchema,
   SanctionsScreenOutputSchema,
   UkEntityComplianceOutputSchema,
 } from "../../src/packs/sanctions/schemas.js";
@@ -84,12 +86,15 @@ describe("Pack 3 (sanctions): UK FCDO, US OFAC SDN & UK Companies House cross-ch
 
   it("registers sanctions_screen_entity ($0.03) and uk_entity_compliance_check ($0.07) under packId 'sanctions'", () => {
     expect(registry.listNames()).toEqual([
+      "sanctions_screen_batch",
       "sanctions_screen_entity",
       "uk_entity_compliance_check",
     ]);
     expect(registry.getPriceUsd("sanctions_screen_entity")).toBe(0.03);
+    expect(registry.getPriceUsd("sanctions_screen_batch")).toBe(0.75);
     expect(registry.getPriceUsd("uk_entity_compliance_check")).toBe(0.07);
     expect(registry.getTool("sanctions_screen_entity").packId).toBe("sanctions");
+    expect(registry.getTool("sanctions_screen_batch").packId).toBe("sanctions");
     expect(registry.getTool("uk_entity_compliance_check").packId).toBe("sanctions");
   });
 
@@ -451,5 +456,35 @@ describe("Pack 3 (sanctions): UK FCDO, US OFAC SDN & UK Companies House cross-ch
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("screens up to 25 entities in sanctions_screen_batch with deduplication, per-entity match cap, and $0.75 pricing", async () => {
+    const tool = registry.getTool("sanctions_screen_batch");
+    expect(tool.priceUsd).toBe(0.75);
+    expect(tool.packId).toBe("sanctions");
+
+    const res = SanctionsScreenBatchOutputSchema.parse(
+      await registry.invoke("sanctions_screen_batch", {
+        entities: [
+          "Kim Chol Sam",
+          "Tesco PLC",
+          "kim chol sam",
+          "Sberbank of Russia",
+        ],
+        minMatchScore: 0.85,
+      })
+    );
+
+    expect(res.totalScreened).toBe(4);
+    expect(res.flaggedCount).toBe(3);
+    expect(res.clearCount).toBe(1);
+    expect(res.results[0]).toMatchObject({ index: 0, flagged: true });
+    expect(res.results[1]).toMatchObject({ index: 1, flagged: false, matches: [] });
+    expect(res.results[2]).toMatchObject({ index: 2, flagged: true });
+    expect(res.results[3]).toMatchObject({ index: 3, flagged: true });
+
+    expect(() => SanctionsScreenBatchInputSchema.parse({ entities: [] })).toThrow();
+    const tooMany = Array.from({ length: 26 }, (_, i) => `Entity Number ${i}`);
+    expect(() => SanctionsScreenBatchInputSchema.parse({ entities: tooMany })).toThrow();
   });
 });

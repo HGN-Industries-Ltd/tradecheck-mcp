@@ -3,16 +3,32 @@ import type { DeterministicToolRegistry } from "../../tools/registry.js";
 import {
   CurrencyMismatchError,
   calculateFreightLandedCost,
+  calculateFreightLandedCostBatch,
   lookupTariff,
+  lookupTariffBatch,
 } from "./engine.js";
 import {
+  FreightLandedCostBatchInputSchema,
+  FreightLandedCostBatchItemResultSchema,
+  FreightLandedCostBatchOutputSchema,
   FreightLandedCostInputSchema,
   FreightLandedCostOutputSchema,
+  MAX_FREIGHT_LANDED_COST_BATCH_ITEMS,
+  MAX_TARIFF_LOOKUP_BATCH_ITEMS,
+  TariffLookupBatchInputSchema,
+  TariffLookupBatchItemResultSchema,
+  TariffLookupBatchOutputSchema,
   TariffLookupInputSchema,
   TariffLookupOutputSchema,
   TariffRemedySchema,
+  type FreightLandedCostBatchInput,
+  type FreightLandedCostBatchItemResult,
+  type FreightLandedCostBatchOutput,
   type FreightLandedCostInput,
   type FreightLandedCostOutput,
+  type TariffLookupBatchInput,
+  type TariffLookupBatchItemResult,
+  type TariffLookupBatchOutput,
   type TariffLookupInput,
   type TariffLookupOutput,
   type TariffRemedy,
@@ -20,15 +36,31 @@ import {
 
 export {
   CurrencyMismatchError,
+  FreightLandedCostBatchInputSchema,
+  FreightLandedCostBatchItemResultSchema,
+  FreightLandedCostBatchOutputSchema,
   FreightLandedCostInputSchema,
   FreightLandedCostOutputSchema,
+  MAX_FREIGHT_LANDED_COST_BATCH_ITEMS,
+  MAX_TARIFF_LOOKUP_BATCH_ITEMS,
+  TariffLookupBatchInputSchema,
+  TariffLookupBatchItemResultSchema,
+  TariffLookupBatchOutputSchema,
   TariffLookupInputSchema,
   TariffLookupOutputSchema,
   TariffRemedySchema,
   calculateFreightLandedCost,
+  calculateFreightLandedCostBatch,
   lookupTariff,
+  lookupTariffBatch,
+  type FreightLandedCostBatchInput,
+  type FreightLandedCostBatchItemResult,
+  type FreightLandedCostBatchOutput,
   type FreightLandedCostInput,
   type FreightLandedCostOutput,
+  type TariffLookupBatchInput,
+  type TariffLookupBatchItemResult,
+  type TariffLookupBatchOutput,
   type TariffLookupInput,
   type TariffLookupOutput,
   type TariffRemedy,
@@ -56,5 +88,25 @@ export function registerTariffPack(
     packId: "tariff",
     inputSchema: FreightLandedCostInputSchema,
     execute: (input) => calculateFreightLandedCost(store, input),
+  });
+
+  registry.register<TariffLookupBatchInput, TariffLookupBatchOutput>({
+    name: "tariff_lookup_batch",
+    description:
+      "Bulk deterministic UK Global Online Tariff and USITC HTS lookup for up to 25 commodity codes in one call ($0.75 flat = $0.03/code at max batch; Stripe MPP and x402 native).",
+    priceUsd: 0.75,
+    packId: "tariff",
+    inputSchema: TariffLookupBatchInputSchema,
+    execute: (input) => lookupTariffBatch(store, input),
+  });
+
+  registry.register<FreightLandedCostBatchInput, FreightLandedCostBatchOutput>({
+    name: "freight_landed_cost_batch",
+    description:
+      "Bulk deterministic UK/US landed cost calculator for up to 20 shipments in one call ($1.00 flat = $0.05/shipment at max batch; Stripe MPP and x402 native) with per-row error isolation.",
+    priceUsd: 1.0,
+    packId: "tariff",
+    inputSchema: FreightLandedCostBatchInputSchema,
+    execute: (input) => calculateFreightLandedCostBatch(store, input),
   });
 }

@@ -1,10 +1,12 @@
 import type { ZodType } from "zod";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../../tools/registry.js";
-import { checkUkEntityCompliance, screenSanctionsEntity } from "./engine.js";
+import { checkUkEntityCompliance, screenSanctionsBatch, screenSanctionsEntity } from "./engine.js";
 import {
+  SanctionsScreenBatchInputSchema,
   SanctionsScreenInputSchema,
   UkEntityComplianceInputSchema,
+  type SanctionsScreenBatchInput,
   type SanctionsScreenInput,
   type UkEntityComplianceInput,
 } from "./schemas.js";
@@ -25,6 +27,16 @@ export function registerSanctionsPack(
     packId: "sanctions",
     inputSchema: SanctionsScreenInputSchema as unknown as ZodType<SanctionsScreenInput>,
     execute: (input) => screenSanctionsEntity(store, input),
+  });
+
+  registry.register({
+    name: "sanctions_screen_batch",
+    description:
+      "Bulk deterministic UK FCDO and US OFAC SDN screening for up to 25 entity names in one call ($0.75 flat = $0.03/entity at max batch; Stripe MPP and x402 native) with per-entity match capping and deduplication.",
+    priceUsd: 0.75,
+    packId: "sanctions",
+    inputSchema: SanctionsScreenBatchInputSchema as unknown as ZodType<SanctionsScreenBatchInput>,
+    execute: (input) => screenSanctionsBatch(store, input),
   });
 
   registry.register({
