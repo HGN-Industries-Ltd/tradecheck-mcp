@@ -40,7 +40,15 @@ describe("loadConfig", () => {
     expect(subset.ACTIVE_PACKS).toEqual(["tariff", "planning"]);
 
     const all = loadConfig({ ACTIVE_PACKS: "all", HTTP_MAX_RETRIES: "0" });
-    expect(all.ACTIVE_PACKS).toEqual(["tariff", "validate", "sanctions", "planning"]);
+    expect(all.ACTIVE_PACKS).toEqual([
+      "tariff",
+      "validate",
+      "sanctions",
+      "planning",
+      "cbam",
+      "aml",
+      "export_control",
+    ]);
 
     expect(() => loadConfig({ ACTIVE_PACKS: "unknown_pack", HTTP_MAX_RETRIES: "0" })).toThrow(
       /Unknown pack/
@@ -165,6 +173,65 @@ describe("loadConfig", () => {
         MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
       })
     ).toThrow(/STRIPE_SECRET_KEY/);
+  });
+
+  it("validates Bearer API key store, Stripe webhook, SMTP, and Tempo deposit address settings", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        STRIPE_WEBHOOK_SECRET: "whsec_test_123",
+      })
+    ).toThrow(/API_KEY_STORE_MODE/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        SMTP_HOST: "smtp.gmail.com",
+      })
+    ).toThrow(/SMTP_USERNAME/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        STRIPE_TEMPO_DEPOSIT_ADDRESS: "not-an-address",
+      })
+    ).toThrow(/STRIPE_TEMPO_DEPOSIT_ADDRESS/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+        API_KEY_STORE_MODE: "firestore",
+        STRIPE_CREDIT_PACK_URL: "http://buy.stripe.com/insecure",
+      })
+    ).toThrow(/STRIPE_CREDIT_PACK_URL.*https/i);
+
+    const bearerAndTempo = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      API_KEY_STORE_MODE: "firestore",
+      STRIPE_WEBHOOK_SECRET: "whsec_live_example",
+      STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack",
+      STRIPE_SECRET_KEY: "rk_live_test",
+      STRIPE_PROFILE_ID: "profile_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_checkout",
+      STRIPE_TEMPO_DEPOSIT_ADDRESS: "0x1111111111111111111111111111111111111111",
+      SMTP_HOST: "smtp.gmail.com",
+      SMTP_PORT: "587",
+      SMTP_USERNAME: "ops@hgn.industries",
+      SMTP_PASSWORD: "app-password-placeholder",
+      DEAD_LETTER_FROM_EMAIL: "ops@hgn.industries",
+    });
+    expect(bearerAndTempo.API_KEY_STORE_MODE).toBe("firestore");
+    expect(bearerAndTempo.STRIPE_TEMPO_DEPOSIT_ADDRESS).toBe(
+      "0x1111111111111111111111111111111111111111"
+    );
   });
 });
 

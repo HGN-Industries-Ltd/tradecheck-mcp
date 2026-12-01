@@ -1,8 +1,16 @@
 import { pathToFileURL } from "node:url";
+import { Firestore } from "@google-cloud/firestore";
 import { loadConfig } from "../config.js";
 import { composeRegistry } from "../packs/composer.js";
+import {
+  FirestoreApiKeyStore,
+  InMemoryApiKeyStore,
+  type ApiKeyStore,
+} from "../payments/api_key_store.js";
+import { SmtpWelcomeEmailSender, type WelcomeEmailSender } from "../payments/key_email_sender.js";
 import { AppendOnlySettlementLedger } from "../payments/ledger.js";
 import { createHybridPaymentGate } from "../payments/middleware.js";
+import { createFirestoreMppxStore } from "../payments/mppx_firestore_store.js";
 import {
   GcsSnapshotRefresher,
   createZeroRetryGcsSnapshotSource,
@@ -37,22 +45,70 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
       : { localPath: config.LEDGER_LOCAL_PATH }
   );
 
+  const needsFirestore =
+    config.API_KEY_STORE_MODE === "firestore" ||
+    Boolean(
+      config.STRIPE_TEMPO_DEPOSIT_ADDRESS &&
+        (config.GCP_PROJECT_ID || config.NODE_ENV === "production")
+    );
+  const firestore = needsFirestore
+    ? new Firestore(config.GCP_PROJECT_ID ? { projectId: config.GCP_PROJECT_ID } : undefined)
+    : undefined;
+
+  let apiKeyStore: ApiKeyStore | undefined;
+  if (config.API_KEY_STORE_MODE === "firestore") {
+    apiKeyStore = new FirestoreApiKeyStore({ firestore: firestore! });
+  } else if (config.API_KEY_STORE_MODE === "memory") {
+    apiKeyStore = new InMemoryApiKeyStore();
+  }
+
+  let welcomeEmailSender: WelcomeEmailSender | undefined;
+  if (
+    config.SMTP_HOST &&
+    config.SMTP_USERNAME &&
+    config.SMTP_PASSWORD &&
+    config.DEAD_LETTER_FROM_EMAIL
+  ) {
+    welcomeEmailSender = new SmtpWelcomeEmailSender({
+      host: config.SMTP_HOST,
+      port: config.SMTP_PORT,
+      username: config.SMTP_USERNAME,
+      password: config.SMTP_PASSWORD,
+      fromEmail: config.DEAD_LETTER_FROM_EMAIL,
+    });
+  }
+
+  const mppxStore =
+    config.STRIPE_TEMPO_DEPOSIT_ADDRESS && firestore
+      ? createFirestoreMppxStore(firestore)
+      : undefined;
+
   const hasAnyRail = Boolean(
     config.X402_RECEIVER_ADDRESS ||
       (config.STRIPE_SECRET_KEY &&
         config.STRIPE_PROFILE_ID &&
         config.MPP_SECRET_KEY &&
         config.STRIPE_CHECKOUT_URL) ||
-      (config.MCP_MARKETPLACE_API_KEY && config.MCP_MARKETPLACE_VERIFY_URL)
+      (config.MCP_MARKETPLACE_API_KEY && config.MCP_MARKETPLACE_VERIFY_URL) ||
+      apiKeyStore
   );
 
-  const paymentGate = hasAnyRail ? createHybridPaymentGate({ config, ledger }) : undefined;
+  const paymentGate = hasAnyRail
+    ? createHybridPaymentGate({
+        config,
+        ledger,
+        ...(apiKeyStore ? { apiKeyStore } : {}),
+        ...(mppxStore ? { mppxStore } : {}),
+      })
+    : undefined;
 
   const server = createPaidMcpHttpServer({
     config,
     registry,
     snapshotStore,
     ...(paymentGate ? { paymentGate } : {}),
+    ...(apiKeyStore ? { apiKeyStore } : {}),
+    ...(welcomeEmailSender ? { welcomeEmailSender } : {}),
   });
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;

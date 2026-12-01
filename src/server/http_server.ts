@@ -4,14 +4,19 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig, PackId } from "../config.js";
+import type { ApiKeyStore } from "../payments/api_key_store.js";
+import type { WelcomeEmailSender } from "../payments/key_email_sender.js";
+import { handleStripeWebhook } from "../payments/stripe_webhook.js";
 import type { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
+import { CHECKOUT_SUCCESS_CSP, renderCheckoutSuccessPage } from "./checkout_success_page.js";
 import { LANDING_PAGE_CSP, renderLandingPage } from "./landing_page.js";
 import { renderLlmsTxt } from "./llms_txt.js";
 import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
 import { applySecurityHeaders } from "./security_headers.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
+const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_(?:test_|live_)?[a-zA-Z0-9_]{8,128}$/;
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../public");
 const ICON_PNG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.png"));
@@ -53,6 +58,8 @@ export interface PaidMcpServerDeps {
   readonly registry: DeterministicToolRegistry;
   readonly snapshotStore: ReadOnlySnapshotStore;
   readonly paymentGate?: PaymentGateHandler;
+  readonly apiKeyStore?: ApiKeyStore;
+  readonly welcomeEmailSender?: WelcomeEmailSender;
 }
 
 class PayloadTooLargeError extends Error {
@@ -200,10 +207,35 @@ function extractToolCallName(parsedBody: unknown): string | null {
 }
 
 export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
-  const { config, registry, snapshotStore, paymentGate } = deps;
+  const { config, registry, snapshotStore, paymentGate, apiKeyStore, welcomeEmailSender } = deps;
 
   if (config.NODE_ENV === "production" && !paymentGate) {
     throw new Error("Production mode requires a configured paymentGate.");
+  }
+
+  function sendPayloadTooLarge(req: IncomingMessage, res: ServerResponse, message: string): void {
+    const sock = req.socket;
+    res.once("finish", () => {
+      // Allow graceful TCP FIN flush from Connection: close before forced teardown so clients read the 413 without RST.
+      const destroyTimer = setTimeout(() => {
+        if (!req.destroyed) {
+          req.destroy();
+        }
+      }, 200);
+      destroyTimer.unref();
+      sock?.once("close", () => {
+        clearTimeout(destroyTimer);
+        if (!req.destroyed) {
+          req.destroy();
+        }
+      });
+    });
+    sendJson(
+      res,
+      413,
+      { error: "payload_too_large", message },
+      { Connection: "close" }
+    );
   }
 
   getCachedMcpTools(registry);
@@ -252,14 +284,15 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     controller: AbortController
   ): Promise<void> {
     const rawUrl = req.url ?? "/";
-    let pathname: string;
+    let parsedUrl: URL;
     try {
-      pathname = new URL(rawUrl, "http://localhost").pathname;
+      parsedUrl = new URL(rawUrl, "http://localhost");
     } catch {
       applySecurityHeaders(res, { noStore: true });
       sendJson(res, 400, { error: "invalid_request_url" });
       return;
     }
+    const pathname = parsedUrl.pathname;
     const method = (req.method ?? "GET").toUpperCase();
 
     if (pathname === "/") {
@@ -341,6 +374,88 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       return;
     }
 
+    if (pathname === "/webhooks/stripe") {
+      applySecurityHeaders(res, { noStore: true });
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
+        return;
+      }
+      if (!config.STRIPE_WEBHOOK_SECRET || !apiKeyStore) {
+        sendJson(res, 503, { error: "stripe_webhook_not_configured" });
+        return;
+      }
+
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readBoundedBody(req);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          sendPayloadTooLarge(req, res, err.message);
+          return;
+        }
+        if (err instanceof RequestAbortedError) {
+          return;
+        }
+        throw err;
+      }
+
+      const rawSig = req.headers["stripe-signature"];
+      const signatureHeader = Array.isArray(rawSig) ? rawSig[0] : rawSig;
+      const webhookResult = await handleStripeWebhook(rawBytes, signatureHeader, {
+        webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+        apiKeyStore,
+        ...(welcomeEmailSender ? { emailSender: welcomeEmailSender } : {}),
+        publicBaseUrl: config.PUBLIC_BASE_URL,
+        ...(config.STRIPE_PRO_PRICE_ID ? { proPriceId: config.STRIPE_PRO_PRICE_ID } : {}),
+        ...(config.STRIPE_CREDIT_PACK_PRICE_ID
+          ? { creditPackPriceId: config.STRIPE_CREDIT_PACK_PRICE_ID }
+          : {}),
+      });
+      if (!webhookResult.ok) {
+        sendJson(res, 400, { error: webhookResult.error });
+        return;
+      }
+      sendJson(res, 200, {
+        received: true,
+        action: webhookResult.action,
+        ...(webhookResult.emailSent !== undefined ? { emailSent: webhookResult.emailSent } : {}),
+      });
+      return;
+    }
+
+    if (pathname === "/checkout/success") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      const sessionId = parsedUrl.searchParams.get("session_id")?.trim() ?? "";
+      if (!STRIPE_CHECKOUT_SESSION_ID_PATTERN.test(sessionId)) {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 400, { error: "invalid_session_id" });
+        return;
+      }
+      if (!apiKeyStore) {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 503, { error: "api_key_store_not_configured" });
+        return;
+      }
+      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: CHECKOUT_SUCCESS_CSP });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (method === "HEAD") {
+        res.end();
+        return;
+      }
+      const revealResult = await apiKeyStore.revealCheckoutKeyOnce(sessionId);
+      const html = renderCheckoutSuccessPage({
+        result: revealResult,
+        publicBaseUrl: config.PUBLIC_BASE_URL,
+      });
+      res.end(html);
+      return;
+    }
+
     if (pathname === "/mcp") {
       applySecurityHeaders(res, { noStore: true });
       if (method === "GET") {
@@ -372,28 +487,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         rawBytes = await readBoundedBody(req);
       } catch (err) {
         if (err instanceof PayloadTooLargeError) {
-          const sock = req.socket;
-          res.once("finish", () => {
-            // Allow graceful TCP FIN flush from Connection: close before forced teardown so clients read the 413 without RST.
-            const destroyTimer = setTimeout(() => {
-              if (!req.destroyed) {
-                req.destroy();
-              }
-            }, 200);
-            destroyTimer.unref();
-            sock?.once("close", () => {
-              clearTimeout(destroyTimer);
-              if (!req.destroyed) {
-                req.destroy();
-              }
-            });
-          });
-          sendJson(
-            res,
-            413,
-            { error: "payload_too_large", message: err.message },
-            { Connection: "close" }
-          );
+          sendPayloadTooLarge(req, res, err.message);
           return;
         }
         if (err instanceof RequestAbortedError) {

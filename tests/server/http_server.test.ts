@@ -1,8 +1,11 @@
 import { request as httpRequest } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
+import Stripe from "stripe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
+import { InMemoryApiKeyStore, type ApiKeyStore } from "../../src/payments/api_key_store.js";
+import type { WelcomeEmailSender } from "../../src/payments/key_email_sender.js";
 import {
   MAX_MCP_BODY_BYTES,
   createPaidMcpHttpServer,
@@ -13,7 +16,11 @@ import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
 const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
 const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
 
-async function startTestServer(paymentGate?: PaymentGateHandler, extraEnv: Record<string, string> = {}) {
+async function startTestServer(
+  paymentGate?: PaymentGateHandler,
+  extraEnv: Record<string, string> = {},
+  extraDeps?: { readonly apiKeyStore?: ApiKeyStore; readonly welcomeEmailSender?: WelcomeEmailSender }
+) {
   const config = loadConfig({
     NODE_ENV: "test",
     HTTP_MAX_RETRIES: "0",
@@ -24,11 +31,14 @@ async function startTestServer(paymentGate?: PaymentGateHandler, extraEnv: Recor
   });
   const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
   const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
-  const server = createPaidMcpHttpServer(
-    paymentGate
-      ? { config, registry, snapshotStore, paymentGate }
-      : { config, registry, snapshotStore }
-  );
+  const server = createPaidMcpHttpServer({
+    config,
+    registry,
+    snapshotStore,
+    ...(paymentGate ? { paymentGate } : {}),
+    ...(extraDeps?.apiKeyStore ? { apiKeyStore: extraDeps.apiKeyStore } : {}),
+    ...(extraDeps?.welcomeEmailSender ? { welcomeEmailSender: extraDeps.welcomeEmailSender } : {}),
+  });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address() as AddressInfo;
@@ -68,7 +78,8 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(health.headers.get("cache-control")).toBe("no-store");
     const healthJson = (await health.json()) as { status: string; toolCount: number };
     expect(healthJson.status).toBe("ok");
-    expect(healthJson.toolCount).toBe(11);
+    expect(healthJson.toolCount).toBe(srv.registry.listTools().length);
+    expect(healthJson.toolCount).toBeGreaterThanOrEqual(11);
 
     const llms = await fetch(`${srv.baseUrl}/llms.txt`);
     expect(llms.status).toBe(200);
@@ -199,7 +210,8 @@ describe("PaidMCP Streamable HTTP server", () => {
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string; inputSchema: { type: string } }> };
     };
-    expect(listJson.result.tools).toHaveLength(11);
+    expect(listJson.result.tools).toHaveLength(srv.registry.listTools().length);
+    expect(listJson.result.tools.length).toBeGreaterThanOrEqual(11);
     expect(listJson.result.tools[0]?.inputSchema.type).toBe("object");
 
     const callRes = await fetch(`${srv.baseUrl}/mcp`, {
@@ -550,7 +562,8 @@ describe("PaidMCP Streamable HTTP server", () => {
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }> };
     };
-    expect(listJson.result.tools).toHaveLength(11);
+    expect(listJson.result.tools).toHaveLength(srv.registry.listTools().length);
+    expect(listJson.result.tools.length).toBeGreaterThanOrEqual(11);
 
     const missingDescriptions: string[] = [];
     const visitSchema = (schema: unknown, path: string): void => {
@@ -579,5 +592,113 @@ describe("PaidMCP Streamable HTTP server", () => {
       visitSchema(tool.inputSchema, tool.name);
     }
     expect(missingDescriptions).toEqual([]);
+  });
+
+  it("handles POST /webhooks/stripe and GET/HEAD /checkout/success with strict methods, validation, CSP, no-store, and one-time key reveal", async () => {
+    // Unconfigured webhook & checkout routes return 503
+    const unconfigured = await startTestServer();
+    closers.push(unconfigured.close);
+
+    expect((await fetch(`${unconfigured.baseUrl}/webhooks/stripe`, { method: "GET" })).status).toBe(405);
+    expect((await fetch(`${unconfigured.baseUrl}/webhooks/stripe`, { method: "POST", body: "{}" })).status).toBe(503);
+    expect((await fetch(`${unconfigured.baseUrl}/checkout/success`, { method: "POST" })).status).toBe(405);
+    expect((await fetch(`${unconfigured.baseUrl}/checkout/success?session_id=bad_id`)).status).toBe(400);
+    expect((await fetch(`${unconfigured.baseUrl}/checkout/success?session_id=cs_test_valid123456`)).status).toBe(503);
+
+    // Configured server with InMemoryApiKeyStore + webhook secret + mock email sender
+    const webhookSecret = "whsec_http_test_secret_123456";
+    const apiKeyStore = new InMemoryApiKeyStore();
+    const sendApiKeyEmail = vi.fn<WelcomeEmailSender["sendApiKeyEmail"]>(async () => undefined);
+    const srv = await startTestServer(
+      undefined,
+      {
+        API_KEY_STORE_MODE: "memory",
+        STRIPE_WEBHOOK_SECRET: webhookSecret,
+      },
+      {
+        apiKeyStore,
+        welcomeEmailSender: { sendApiKeyEmail },
+      }
+    );
+    closers.push(srv.close);
+
+    // Invalid signature -> 400
+    const badSig = await fetch(`${srv.baseUrl}/webhooks/stripe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Stripe-Signature": "t=1,v1=bad" },
+      body: JSON.stringify({ id: "evt_bad" }),
+    });
+    expect(badSig.status).toBe(400);
+
+    // Oversized webhook body -> 413
+    const oversizedWebhook = await fetch(`${srv.baseUrl}/webhooks/stripe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Stripe-Signature": "t=1,v1=bad" },
+      body: "a".repeat(MAX_MCP_BODY_BYTES + 1024),
+    });
+    expect(oversizedWebhook.status).toBe(413);
+
+    // Pending checkout success page before webhook arrives
+    const sessionId = "cs_test_httpflow_1234567890";
+    const pendingRes = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
+    expect(pendingRes.status).toBe(200);
+    expect(pendingRes.headers.get("cache-control")).toBe("no-store");
+    expect(pendingRes.headers.get("content-security-policy")).toContain("style-src 'sha256-");
+    expect(await pendingRes.text()).toContain('<meta http-equiv="refresh" content="3">');
+
+    // Valid signed checkout.session.completed webhook provisions key
+    const payload = JSON.stringify({
+      id: "evt_http_checkout_1",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: sessionId,
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          amount_total: 2900,
+          customer: "cus_http_1",
+          subscription: "sub_http_1",
+          customer_details: { email: "buyer@example.com" },
+          metadata: {},
+        },
+      },
+    });
+    const sig = Stripe.webhooks.generateTestHeaderString({ payload, secret: webhookSecret });
+    const hookRes = await fetch(`${srv.baseUrl}/webhooks/stripe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Stripe-Signature": sig },
+      body: payload,
+    });
+    expect(hookRes.status).toBe(200);
+    expect(await hookRes.json()).toEqual({
+      received: true,
+      action: "provisioned",
+      emailSent: true,
+    });
+    expect(sendApiKeyEmail).toHaveBeenCalledTimes(1);
+    const provisionedKey = sendApiKeyEmail.mock.calls[0]![0]!.apiKey;
+
+    // HEAD /checkout/success MUST NOT consume the one-time key
+    const headRes = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`, {
+      method: "HEAD",
+    });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("cache-control")).toBe("no-store");
+
+    // First GET reveals key once
+    const firstGet = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
+    expect(firstGet.status).toBe(200);
+    expect(firstGet.headers.get("cache-control")).toBe("no-store");
+    const firstHtml = await firstGet.text();
+    expect(firstHtml).toContain(provisionedKey);
+
+    // Second GET shows already_revealed without raw key
+    const secondGet = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
+    expect(secondGet.status).toBe(200);
+    const secondHtml = await secondGet.text();
+    expect(secondHtml).not.toContain(provisionedKey);
+    expect(secondHtml).toContain("Previously Revealed");
   });
 });

@@ -249,6 +249,441 @@ def _gpdo_statutory_rules() -> list[tuple[str, str, str, dict[str, Any], str]]:
     ]
 
 
+_UK_CBAM_STATUTORY_SOURCE = (
+    "UK CBAM Force of Law Notice (HMRC, 16 Oct 2026) & Regulation (EU) 2023/956 Annex I"
+)
+
+EU_CBAM_ELECTRICITY_ROW: tuple[Any, ...] = (
+    "27160000",
+    "ELECTRICITY",
+    "Electrical energy",
+    0,
+    1,
+    None,
+    0.0,
+    "DIRECT_AND_INDIRECT",
+    "Regulation (EU) 2023/956 Annex I (excluded from UK CBAM 2027)",
+    "2026-01-01",
+)
+
+
+def _cbam_fixture_rules() -> list[tuple[Any, ...]]:
+    return [
+        (
+            "25070080",
+            "CEMENT",
+            "Kaolinic clays (other than kaolin)",
+            1,
+            1,
+            0.240,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "25231000",
+            "CEMENT",
+            "Cement clinkers",
+            1,
+            1,
+            1.433,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "25232100",
+            "CEMENT",
+            "White Portland cement, whether or not artificially coloured",
+            1,
+            1,
+            1.425,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "25232900",
+            "CEMENT",
+            "Portland cement (excluding white, whether or not artificially coloured)",
+            1,
+            1,
+            1.375,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "25233000",
+            "CEMENT",
+            "Aluminous cement",
+            1,
+            1,
+            2.075,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "25239000",
+            "CEMENT",
+            "Cement, whether or not coloured (excluding Portland cement and aluminous cement)",
+            1,
+            1,
+            1.441,
+            10.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "76011010",
+            "ALUMINIUM",
+            "Aluminium slabs, not alloyed, unwrought",
+            1,
+            1,
+            2.058,
+            10.0,
+            "DIRECT_ONLY",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "28080000",
+            "FERTILISERS",
+            "Nitric acid; sulphonitric acids",
+            1,
+            1,
+            2.048,
+            0.0,
+            "DIRECT_AND_INDIRECT",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "26011200",
+            "IRON_AND_STEEL",
+            "Agglomerated iron ores and concentrates (excluding roasted iron pyrites)",
+            1,
+            1,
+            0.494,
+            10.0,
+            "DIRECT_ONLY",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        (
+            "28041000",
+            "HYDROGEN",
+            "Hydrogen",
+            1,
+            1,
+            28.378,
+            10.0,
+            "DIRECT_ONLY",
+            _UK_CBAM_STATUTORY_SOURCE,
+            "2026-10-16",
+        ),
+        EU_CBAM_ELECTRICITY_ROW,
+    ]
+
+
+_FATF_BLACK_LIST: frozenset[str] = frozenset({"KP", "IR", "MM"})
+_FATF_GREY_LIST: frozenset[str] = frozenset(
+    {
+        "AO",
+        "BO",
+        "BA",
+        "CM",
+        "HT",
+        "IQ",
+        "KE",
+        "KW",
+        "LA",
+        "LB",
+        "NP",
+        "PG",
+        "SS",
+        "SY",
+        "VE",
+        "VN",
+        "VG",
+        "YE",
+    }
+)
+_EU_TAX_ANNEX_I: frozenset[str] = frozenset({"AS", "AI", "GU", "PW", "RU", "TC", "VI", "VU"})
+_EU_TAX_ANNEX_II: frozenset[str] = frozenset(
+    {"VG", "BN", "SZ", "GL", "JO", "ME", "MA", "PA", "TR", "VN"}
+)
+_UK_ARMS_EMBARGO: frozenset[str] = frozenset(
+    {
+        "AF",
+        "BY",
+        "MM",
+        "CF",
+        "CN",
+        "HK",
+        "KP",
+        "CD",
+        "HT",
+        "IR",
+        "LY",
+        "RU",
+        "SO",
+        "SS",
+        "SD",
+        "SY",
+        "VE",
+        "ZW",
+    }
+)
+_OFAC_COMPREHENSIVE_EMBARGO: frozenset[str] = frozenset({"CU", "IR", "KP", "SY"})
+_EU_RESTRICTIVE_MEASURES: frozenset[str] = frozenset(
+    {
+        "BY",
+        "MM",
+        "CF",
+        "CN",
+        "KP",
+        "CD",
+        "HT",
+        "IR",
+        "LY",
+        "RU",
+        "SO",
+        "SS",
+        "SD",
+        "SY",
+        "VE",
+        "ZW",
+    }
+)
+_CLEAN_BASELINE_COUNTRIES: frozenset[str] = frozenset(
+    {"GB", "US", "DE", "FR", "IE", "NL", "JP", "SG", "CH", "CA", "AU", "NZ"}
+)
+
+_AML_COUNTRY_NAMES: dict[str, str] = {
+    "AF": "Afghanistan",
+    "AI": "Anguilla",
+    "AO": "Angola",
+    "AS": "American Samoa",
+    "AU": "Australia",
+    "BA": "Bosnia and Herzegovina",
+    "BN": "Brunei Darussalam",
+    "BO": "Bolivia",
+    "BY": "Belarus",
+    "CA": "Canada",
+    "CD": "Democratic Republic of the Congo",
+    "CF": "Central African Republic",
+    "CH": "Switzerland",
+    "CM": "Cameroon",
+    "CN": "China",
+    "CU": "Cuba",
+    "DE": "Germany",
+    "FR": "France",
+    "GB": "United Kingdom",
+    "GL": "Greenland",
+    "GU": "Guam",
+    "HK": "Hong Kong",
+    "HT": "Haiti",
+    "IE": "Ireland",
+    "IQ": "Iraq",
+    "IR": "Iran",
+    "JO": "Jordan",
+    "JP": "Japan",
+    "KE": "Kenya",
+    "KP": "Democratic People's Republic of Korea",
+    "KW": "Kuwait",
+    "LA": "Lao PDR",
+    "LB": "Lebanon",
+    "LY": "Libya",
+    "MA": "Morocco",
+    "ME": "Montenegro",
+    "MM": "Myanmar",
+    "NL": "Netherlands",
+    "NP": "Nepal",
+    "NZ": "New Zealand",
+    "PA": "Panama",
+    "PG": "Papua New Guinea",
+    "PW": "Palau",
+    "RU": "Russian Federation",
+    "SD": "Sudan",
+    "SG": "Singapore",
+    "SO": "Somalia",
+    "SS": "South Sudan",
+    "SY": "Syria",
+    "SZ": "Eswatini",
+    "TC": "Turks and Caicos Islands",
+    "TR": "Türkiye",
+    "US": "United States",
+    "VE": "Venezuela",
+    "VG": "British Virgin Islands",
+    "VI": "U.S. Virgin Islands",
+    "VN": "Vietnam",
+    "VU": "Vanuatu",
+    "YE": "Yemen",
+    "ZW": "Zimbabwe",
+}
+
+
+def _aml_country_risk_rows() -> list[tuple[Any, ...]]:
+    all_codes = sorted(
+        _FATF_BLACK_LIST
+        | _FATF_GREY_LIST
+        | _EU_TAX_ANNEX_I
+        | _EU_TAX_ANNEX_II
+        | _UK_ARMS_EMBARGO
+        | _OFAC_COMPREHENSIVE_EMBARGO
+        | _EU_RESTRICTIVE_MEASURES
+        | _CLEAN_BASELINE_COUNTRIES
+    )
+    rows: list[tuple[Any, ...]] = []
+    for iso2 in all_codes:
+        fatf_status = (
+            "BLACK_LIST"
+            if iso2 in _FATF_BLACK_LIST
+            else "GREY_LIST"
+            if iso2 in _FATF_GREY_LIST
+            else "NONE"
+        )
+        uk_mlr_high_risk = 1 if fatf_status in {"BLACK_LIST", "GREY_LIST"} else 0
+        eu_tax_status = (
+            "ANNEX_I_BLACKLIST"
+            if iso2 in _EU_TAX_ANNEX_I
+            else "ANNEX_II_GREYLIST"
+            if iso2 in _EU_TAX_ANNEX_II
+            else "NONE"
+        )
+        uk_arms_embargo = 1 if iso2 in _UK_ARMS_EMBARGO else 0
+        ofac_embargo = 1 if iso2 in _OFAC_COMPREHENSIVE_EMBARGO else 0
+        eu_restrictive = 1 if iso2 in _EU_RESTRICTIVE_MEASURES else 0
+
+        sources: list[str] = []
+        if fatf_status == "BLACK_LIST":
+            sources.append("FATF High-Risk Jurisdictions Subject to a Call for Action (30 Oct 2026)")
+        elif fatf_status == "GREY_LIST":
+            sources.append("FATF Jurisdictions under Increased Monitoring (30 Oct 2026)")
+        if uk_mlr_high_risk == 1:
+            sources.append(
+                "UK Money Laundering and Terrorist Financing (High-Risk Countries) (Amendment) Regulations 2024 (SI 2024/69)"
+            )
+        if eu_tax_status == "ANNEX_I_BLACKLIST":
+            sources.append(
+                "EU Council Conclusions on Non-Cooperative Jurisdictions for Tax Purposes Annex I (ECOFIN 9 Oct 2026)"
+            )
+        elif eu_tax_status == "ANNEX_II_GREYLIST":
+            sources.append(
+                "EU Council Conclusions on Non-Cooperative Jurisdictions for Tax Purposes Annex II (ECOFIN 9 Oct 2026)"
+            )
+        if uk_arms_embargo == 1:
+            sources.append("UK Sanctions and Anti-Money Laundering Act 2018 / GOV.UK ECJU Arms Embargoes")
+        if ofac_embargo == 1:
+            sources.append("US OFAC Comprehensive Territorial Sanctions Programs (31 CFR Chapter V)")
+        if eu_restrictive == 1:
+            sources.append("EU Common Foreign and Security Policy Restrictive Measures & Arms Embargoes")
+        if not sources:
+            sources.append(
+                "Not listed on FATF (30 Oct 2026), UK MLR 2017 HRTC, EU Tax List (9 Oct 2026), UK ECJU, EU CFSP, or US OFAC comprehensive embargo schedules"
+            )
+
+        rows.append(
+            (
+                iso2,
+                _AML_COUNTRY_NAMES[iso2],
+                fatf_status,
+                uk_mlr_high_risk,
+                eu_tax_status,
+                uk_arms_embargo,
+                ofac_embargo,
+                eu_restrictive,
+                json.dumps(sources),
+                "2026-10-30",
+            )
+        )
+    return rows
+
+
+_DUAL_USE_CITATION = "Regulation (EU) 2021/821 Annex I & UK Retained Dual-Use List (Export Control Order 2008)"
+_UK_MILITARY_CITATION = "UK Export Control Order 2008 (SI 2008/3231), Schedule 2 (UK Military List)"
+
+
+def _export_control_entries_rows() -> list[tuple[Any, ...]]:
+    return [
+        ("0A001", 0, "A", "DUAL_USE_ANNEX_I", "Nuclear reactors and specially designed or prepared equipment and components", "Nuclear reactors capable of operation to maintain a controlled self-sustaining fission chain reaction, reactor pressure vessels, control rods, primary coolant pumps, and internal components.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("0B001", 0, "B", "DUAL_USE_ANNEX_I", "Plant for the separation of isotopes of natural, depleted, or special fissile uranium", "Gas centrifuges, gaseous diffusion, aerodynamic, chemical exchange, laser isotope separation, and plasma separation plants and specially designed components.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("0C001", 0, "C", "DUAL_USE_ANNEX_I", "Natural uranium, depleted uranium, or thorium", "Natural uranium, depleted uranium, or thorium in the form of metal, alloy, chemical compound, or concentrate.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("1A002", 1, "A", "DUAL_USE_ANNEX_I", "Composite structures or laminates", "Composite structures or laminates manufactured from organic matrix and fibrous or filamentary materials specified in 1C010.c, 1C010.d, or 1C010.e.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("1C010", 1, "C", "DUAL_USE_ANNEX_I", "Fibrous or filamentary materials (carbon, aramid, inorganic)", "Organic, carbon, or inorganic fibrous or filamentary materials exceeding statutory specific modulus and specific tensile strength thresholds for aerospace and defence composites.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("1C350", 1, "C", "DUAL_USE_ANNEX_I", "Chemicals usable as precursors for toxic chemical agents", "Australia Group and Chemical Weapons Convention precursor chemicals including thiodiglycol, phosphorus oxychloride, phosphorus trichloride, thionyl chloride, and organophosphorus intermediates.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("2B001", 2, "B", "DUAL_USE_ANNEX_I", "Machine tools for removing or cutting metals, ceramics, or composites", "Multi-axis CNC turning, milling (5 or more axes coordinated simultaneously), grinding, and electrical discharge machine tools meeting precision positioning repeatability thresholds.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("2B350", 2, "B", "DUAL_USE_ANNEX_I", "Chemical manufacturing facilities, equipment, and components", "Corrosion-resistant reaction vessels, reactors, storage tanks, heat exchangers, distillation columns, valves, and pumps with fluoropolymer, glass, tantalum, titanium, or nickel-alloy wetted surfaces.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("3A001", 3, "A", "DUAL_USE_ANNEX_I", "Electronic items (integrated circuits, FPGAs, microwave/MMIC devices)", "General purpose integrated circuits, radiation-hardened ICs, high-speed ADCs/DACs, field-programmable logic devices, microwave monolithic integrated circuits, and GaN/GaAs power amplifiers.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("3A002", 3, "A", "DUAL_USE_ANNEX_I", "General purpose electronic equipment and test assemblies", "High-frequency signal generators, radio-frequency spectrum and network analysers, arbitrary waveform generators, and atomic frequency standards.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("3B001", 3, "B", "DUAL_USE_ANNEX_I", "Equipment for the manufacturing of semiconductor devices, materials, or ICs", "Epitaxial growth equipment, ion implantation, anisotropic dry plasma etching, atomic layer deposition (ALD), and EUV/DUV optical lithography systems.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("3D001", 3, "D", "DUAL_USE_ANNEX_I", "Software for development or production of controlled electronics", "Software specially designed for the development or production of electronic items or semiconductor manufacturing equipment specified in 3A001.b to 3A002.h or 3B.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("3E001", 3, "E", "DUAL_USE_ANNEX_I", "Technology for development or production of controlled electronics", "Technology according to the General Technology Note for the development or production of equipment or materials specified in 3A, 3B, or 3C (including GAAFET structures).", _DUAL_USE_CITATION, "2026-01-01"),
+        ("4A003", 4, "A", "DUAL_USE_ANNEX_I", "Digital computers, electronic assemblies, and related equipment", "High-performance digital computers and electronic assemblies exceeding statutory Adjusted Peak Performance (APP) TeraFLOPS thresholds.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("4D001", 4, "D", "DUAL_USE_ANNEX_I", "Software for controlled digital computers", "Software specially designed or modified for the development or production of equipment or software specified in 4A001 to 4A004 or 4D, including intrusion software interfaces.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("5A002", 5, "A", "DUAL_USE_ANNEX_I", "Information security systems, equipment, and cryptographic components", "Systems, equipment, and integrated circuits designed or modified to use cryptography for data confidentiality beyond mass-market note exemptions.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("5D002", 5, "D", "DUAL_USE_ANNEX_I", "Information security and cryptographic software", "Software specially designed or modified for the development, production, or use of equipment specified in 5A002 to 5A004 or enabling cryptographic functionality.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("5E002", 5, "E", "DUAL_USE_ANNEX_I", "Information security and cryptographic technology", "Technology according to the General Technology Note for the development, production, or use of cryptographic equipment in 5A002 to 5A004 or software in 5D002.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("6A001", 6, "A", "DUAL_USE_ANNEX_I", "Acoustic systems, marine sonar, and hydrophone arrays", "Active and passive marine acoustic systems, seabed mapping sonars, towed hydrophone arrays, and underwater acoustic positioning transponders.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("6A003", 6, "A", "DUAL_USE_ANNEX_I", "Cameras, thermal imaging systems, and optical sensors", "High-speed instrumentation cameras, framing cameras, and infrared/thermal imaging cameras incorporating controlled focal plane arrays.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("6A005", 6, "A", "DUAL_USE_ANNEX_I", "Lasers, laser components, and optical equipment", "Non-tunable and tunable continuous-wave or pulsed lasers (solid-state, fibre, semiconductor, gas) exceeding statutory wavelength, pulse energy, and average output power limits.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("6A008", 6, "A", "DUAL_USE_ANNEX_I", "Radar systems, equipment, and assemblies", "Airborne, marine, and ground radar systems including phased-array, synthetic aperture radar (SAR), inverse SAR, and pulse-compression radar exceeding statutory range/resolution limits.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("7A003", 7, "A", "DUAL_USE_ANNEX_I", "Inertial measurement equipment or systems (INS/IMU)", "Inertial navigation systems (INS), inertial measurement units (IMU), and attitude and heading reference systems meeting controlled bias/drift accuracy parameters.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("7A103", 7, "A", "DUAL_USE_ANNEX_I", "Instrumentation and navigation systems usable in missiles (MTCR)", "Missile-grade inertial navigation equipment, integrated flight instrument systems, and attitude control equipment controlled under the Missile Technology Control Regime.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("8A001", 8, "A", "DUAL_USE_ANNEX_I", "Submersible vehicles and surface vessels", "Manned tethered/untethered submersibles, autonomous underwater vehicles (AUVs), remotely operated vehicles (ROVs), and surface-effect/SWATH vessels exceeding statutory depth/speed thresholds.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("8A002", 8, "A", "DUAL_USE_ANNEX_I", "Marine systems, underwater vision, and propulsion equipment", "Underwater television/laser vision systems, remotely controlled articulated manipulators, air-independent power systems, and syntactic foam rated for deep-submergence use.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("9A001", 9, "A", "DUAL_USE_ANNEX_I", "Aero gas turbine engines", "Aero gas turbine engines incorporating any technology controlled under 9E003.a, 9E003.h, or 9E003.i, or designed to power supersonic aircraft.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("9A012", 9, "A", "DUAL_USE_ANNEX_I", "Non-military unmanned aerial vehicles (UAVs) and components", "Unmanned aerial vehicles, unmanned airships, associated launchers, ground control stations, and autonomous flight control/navigation payloads exceeding statutory endurance or aerosol-dispensing limits.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("9E003", 9, "E", "DUAL_USE_ANNEX_I", "Technology for gas turbine engines and aerospace propulsion", "Technology required for the development or production of single-crystal turbine blades, combustor liners, active tip clearance control, FADEC systems, and hollow fan blades.", _DUAL_USE_CITATION, "2026-01-01"),
+        ("ML1", 99, "ML", "UK_MILITARY_LIST", "Smooth-bore weapons (<20 mm) and small arms / automatic weapons (<=12.7 mm)", "Rifles, carbines, revolvers, pistols, machine pistols, machine guns, sound suppressors, optical weapon sights, and specially designed components.", _UK_MILITARY_CITATION, "2026-01-01"),
+        ("ML4", 99, "ML", "UK_MILITARY_LIST", "Bombs, torpedoes, rockets, missiles, and explosive devices", "Guided and unguided missiles, rockets, bombs, torpedoes, depth charges, mines, demolition charges, warheads, launch equipment, and countermeasure dispensers.", _UK_MILITARY_CITATION, "2026-01-01"),
+        ("ML10", 99, "ML", "UK_MILITARY_LIST", "Military aircraft, military UAVs, aero-engines, and airborne equipment", "Combat and military transport aircraft, military unmanned aerial vehicles, military aero-engines, air-refuelling systems, pressurised breathing equipment, and parachutes specially designed for military use.", _UK_MILITARY_CITATION, "2026-01-01"),
+        ("ML11", 99, "ML", "UK_MILITARY_LIST", "Military electronic equipment, spacecraft, and electronic warfare systems", "Electronic warfare (EW) jammers, military C4ISR communications, guidance and navigation electronics, and military spacecraft not specified elsewhere on the Military List.", _UK_MILITARY_CITATION, "2026-01-01"),
+        ("ML21", 99, "ML", "UK_MILITARY_LIST", "Military software", "Software specially designed or modified for the development, production, operation, or maintenance of UK Military List equipment, materials, or weapon systems.", _UK_MILITARY_CITATION, "2026-01-01"),
+        ("ML22", 99, "ML", "UK_MILITARY_LIST", "Military technology", "Technology required for the development, production, operation, installation, maintenance, repair, overhaul, or refurbishing of items specified on the UK Military List.", _UK_MILITARY_CITATION, "2026-01-01"),
+    ]
+
+
+def _export_control_cn_correlations_rows() -> list[tuple[str, str, str]]:
+    return [
+        ("8401", "0A001", "TARIC correlation: Nuclear reactors, fuel elements, and specially designed nuclear equipment"),
+        ("840120", "0B001", "TARIC correlation: Machinery and apparatus for isotopic separation and parts thereof"),
+        ("2844", "0C001", "TARIC correlation: Radioactive chemical elements and isotopes including natural/depleted uranium and thorium"),
+        ("6815", "1C010", "TARIC correlation: Carbon fibres and articles of carbon fibres for high-modulus composite applications"),
+        ("5501", "1C010", "TARIC correlation: Synthetic filament tow including aramid and high-tensile polymer fibres"),
+        ("2931", "1C350", "TARIC correlation: Organo-inorganic compounds including organophosphorus chemical weapon precursors"),
+        ("2812", "1C350", "TARIC correlation: Halides and halide oxides of non-metals (e.g., phosphorus trichloride, thionyl chloride)"),
+        ("8457", "2B001", "TARIC correlation: Machining centres and multi-axis CNC metal-working centres"),
+        ("8458", "2B001", "TARIC correlation: CNC lathes and multi-axis turning centres for removing metal"),
+        ("8459", "2B001", "TARIC correlation: Machine-tools for drilling, boring, milling, or threading metal"),
+        ("8419", "2B350", "TARIC correlation: Corrosion-resistant chemical heat exchangers, reactors, and distillation plant"),
+        ("8542", "3A001", "TARIC correlation: Electronic integrated circuits (FPGAs, radiation-hardened ICs, MMICs)"),
+        ("9030", "3A002", "TARIC correlation: Spectrum analysers, oscilloscopes, and RF electrical measurement equipment"),
+        ("8486", "3B001", "TARIC correlation: Semiconductor manufacturing equipment (lithography, epitaxy, etching)"),
+        ("8471", "4A003", "TARIC correlation: Automatic data-processing machines and high-performance digital computer assemblies"),
+        ("8517", "5A002", "TARIC correlation: Telecommunications and network apparatus incorporating non-exempt cryptography"),
+        ("8525", "5A002", "TARIC correlation: Transmission apparatus, secure radio communications, and thermal/imaging cameras"),
+        ("9013", "6A005", "TARIC correlation: Lasers (other than laser diodes) and precision optical appliances"),
+        ("8526", "6A008", "TARIC correlation: Radar apparatus and synthetic aperture / phased-array radar assemblies"),
+        ("8526", "7A003", "TARIC correlation: Radio navigational aid apparatus and inertial navigation systems"),
+        ("9014", "7A003", "TARIC correlation: Navigational instruments and inertial measurement units (INS/IMU)"),
+        ("8906", "8A001", "TARIC correlation: Warships, submersible vehicles, AUVs, and specialised marine vessels"),
+        ("8411", "9A001", "TARIC correlation: Turbo-jets, turbo-propellers, and aero gas turbine engines"),
+        ("8806", "9A012", "TARIC correlation: Unmanned aircraft (UAVs / drones) and flight-control payloads"),
+        ("9301", "ML1", "TARIC correlation: Military small arms and automatic weapons (UK Military List ML1)"),
+        ("9306", "ML4", "TARIC correlation: Bombs, grenades, torpedoes, mines, missiles, and munitions of war (ML4)"),
+        ("8802", "ML10", "TARIC correlation: Military aircraft, helicopters, and military airborne platforms (ML10)"),
+    ]
+
+
 def _seed_fixture_data(conn: sqlite3.Connection, built_at_utc: str) -> None:
     uk_commodities = [
         (
@@ -568,6 +1003,46 @@ def _seed_fixture_data(conn: sqlite3.Connection, built_at_utc: str) -> None:
         gpdo_rows,
     )
 
+    conn.executemany(
+        """
+        INSERT INTO cbam_cn_rules
+        (cn_code, sector, description, uk_cbam_in_scope, eu_cbam_in_scope,
+         uk_default_tco2e_per_tonne, uk_markup_pct, eu_emissions_scope,
+         statutory_source, effective_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        _cbam_fixture_rules(),
+    )
+
+    conn.executemany(
+        """
+        INSERT INTO aml_country_risk
+        (iso2, country_name, fatf_status, uk_mlr_high_risk, eu_tax_status,
+         uk_arms_embargo, ofac_comprehensive_embargo, eu_restrictive_measures,
+         statutory_sources_json, effective_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        _aml_country_risk_rows(),
+    )
+
+    conn.executemany(
+        """
+        INSERT INTO export_control_entries
+        (control_code, category, group_code, regime_list, title,
+         technical_summary, statutory_citation, effective_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        _export_control_entries_rows(),
+    )
+
+    conn.executemany(
+        """
+        INSERT INTO export_control_cn_correlations (cn_prefix, control_code, match_note)
+        VALUES (?, ?, ?)
+        """,
+        _export_control_cn_correlations_rows(),
+    )
+
     meta_rows = [
         ("schema_version", SNAPSHOT_SCHEMA_VERSION),
         ("built_at_utc", built_at_utc),
@@ -581,6 +1056,9 @@ def _seed_fixture_data(conn: sqlite3.Connection, built_at_utc: str) -> None:
                     "uk_fcdo": "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv",
                     "us_ofac": "https://sanctionslist.ofac.treas.gov/",
                     "gpdo": "https://www.legislation.gov.uk/uksi/2015/596/contents",
+                    "uk_cbam": "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam",
+                    "aml_country_risk": "https://www.fatf-gafi.org/en/countries/black-and-grey-lists.html",
+                    "export_control": "https://www.legislation.gov.uk/uksi/2008/3231/contents",
                 }
             ),
         ),
@@ -606,6 +1084,10 @@ def _collect_row_counts(conn: sqlite3.Connection) -> dict[str, int]:
         "uk_companies",
         "validation_rule_packs",
         "gpdo_statutory_rules",
+        "cbam_cn_rules",
+        "aml_country_risk",
+        "export_control_entries",
+        "export_control_cn_correlations",
     ]
     counts: dict[str, int] = {}
     for table in tables:
@@ -814,6 +1296,76 @@ def _seed_production_data(
             for rule_id, citation, class_code, rule_obj, effective_from in _gpdo_statutory_rules()
         ],
     )
+
+    if "cbam_cn_rules" in payload:
+        cbam_rows = payload["cbam_cn_rules"]
+        if not cbam_rows:
+            raise ValueError("Production snapshot payload must include non-empty cbam_cn_rules.")
+    else:
+        cbam_rows = []
+    if cbam_rows:
+        conn.executemany(
+            """
+            INSERT INTO cbam_cn_rules
+            (cn_code, sector, description, uk_cbam_in_scope, eu_cbam_in_scope,
+             uk_default_tco2e_per_tonne, uk_markup_pct, eu_emissions_scope,
+             statutory_source, effective_from)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            cbam_rows,
+        )
+
+    aml_rows = (
+        payload["aml_country_risk"]
+        if "aml_country_risk" in payload
+        else _aml_country_risk_rows()
+    )
+    if not aml_rows:
+        raise ValueError("Production snapshot payload must include non-empty aml_country_risk.")
+    conn.executemany(
+        """
+        INSERT INTO aml_country_risk
+        (iso2, country_name, fatf_status, uk_mlr_high_risk, eu_tax_status,
+         uk_arms_embargo, ofac_comprehensive_embargo, eu_restrictive_measures,
+         statutory_sources_json, effective_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        aml_rows,
+    )
+
+    ec_entries = (
+        payload["export_control_entries"]
+        if "export_control_entries" in payload
+        else _export_control_entries_rows()
+    )
+    if not ec_entries:
+        raise ValueError(
+            "Production snapshot payload must include non-empty export_control_entries."
+        )
+    conn.executemany(
+        """
+        INSERT INTO export_control_entries
+        (control_code, category, group_code, regime_list, title,
+         technical_summary, statutory_citation, effective_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        ec_entries,
+    )
+
+    ec_correlations = (
+        payload["export_control_cn_correlations"]
+        if "export_control_cn_correlations" in payload
+        else _export_control_cn_correlations_rows()
+    )
+    if ec_correlations:
+        conn.executemany(
+            """
+            INSERT INTO export_control_cn_correlations (cn_prefix, control_code, match_note)
+            VALUES (?, ?, ?)
+            """,
+            ec_correlations,
+        )
+
     conn.executemany(
         "INSERT INTO snapshot_meta (key, value) VALUES (?, ?)",
         [

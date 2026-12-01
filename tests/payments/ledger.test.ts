@@ -57,14 +57,26 @@ describe("AppendOnlySettlementLedger", () => {
       requestSha256: "c".repeat(64),
     });
 
+    const third = await ledger.record({
+      rail: "bearer_api_key",
+      settlementId: "ak_003",
+      packId: "tariff",
+      toolName: "tariff_lookup",
+      amountUsd: 0.03,
+      snapshotSha256: "a".repeat(64),
+      requestSha256: "d".repeat(64),
+    });
+
     const lines = readFileSync(localPath, "utf8").trim().split("\n");
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
     expect(SettlementLedgerRecordSchema.parse(JSON.parse(lines[0]!))).toEqual(first);
     expect(SettlementLedgerRecordSchema.parse(JSON.parse(lines[1]!))).toEqual(second);
+    expect(SettlementLedgerRecordSchema.parse(JSON.parse(lines[2]!))).toEqual(third);
 
-    expect(gcsWrites).toHaveLength(2);
+    expect(gcsWrites).toHaveLength(3);
     expect(gcsWrites[0]?.path).toBe(`ledger/2026/11/29/${first.eventId}.jsonl`);
     expect(gcsWrites[1]?.path).toBe(`ledger/2026/11/29/${second.eventId}.jsonl`);
+    expect(gcsWrites[2]?.path).toBe(`ledger/2026/11/29/${third.eventId}.jsonl`);
   });
 
   it("skips local /tmp writes when gcsWriter is active and localPath is omitted", async () => {

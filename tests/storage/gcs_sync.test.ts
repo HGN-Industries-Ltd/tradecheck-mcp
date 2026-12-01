@@ -141,11 +141,11 @@ describe("GcsSnapshotRefresher", () => {
     const originalDbBytes = readFileSync(localDb);
     const originalManifestText = readFileSync(localManifest, "utf8");
 
-    const alt1 = createAlternateSnapshot(dir, "v2", "2026-12-01T12:00:00Z");
-    const alt2 = createAlternateSnapshot(dir, "v3", "2026-12-02T12:00:00Z");
-
     const store = ReadOnlySnapshotStore.open(localDb, localManifest);
     const initialSha = store.getMetadata().sqliteSha256;
+    const baseMs = Date.parse(store.getMetadata().builtAtUtc);
+    const alt1 = createAlternateSnapshot(dir, "v2", new Date(baseMs + 3_600_000).toISOString());
+    const alt2 = createAlternateSnapshot(dir, "v3", new Date(baseMs + 7_200_000).toISOString());
 
     try {
       const badSource: GcsSnapshotSource = {
@@ -253,8 +253,12 @@ describe("GcsSnapshotRefresher", () => {
     copyFileSync(FIXTURE_DB, localDb);
     copyFileSync(FIXTURE_MANIFEST, localManifest);
 
-    const alt = createAlternateSnapshot(dir, "conc", "2026-12-03T00:00:00Z");
     const store = ReadOnlySnapshotStore.open(localDb, localManifest);
+    const alt = createAlternateSnapshot(
+      dir,
+      "conc",
+      new Date(Date.parse(store.getMetadata().builtAtUtc) + 10_800_000).toISOString()
+    );
 
     let releaseDownload!: () => void;
     const downloadGate = new Promise<void>((resolve) => {

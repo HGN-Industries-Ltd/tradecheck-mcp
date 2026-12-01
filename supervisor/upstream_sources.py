@@ -7,6 +7,7 @@ import ipaddress
 import json
 import re
 from collections.abc import Mapping, Sequence
+from html.parser import HTMLParser
 from typing import Any, Literal
 
 import httpx
@@ -14,6 +15,11 @@ from pydantic import BaseModel, Field
 
 from .circuit_breakers import validate_http_client_policy
 from .snapshot_builder import (
+    EU_CBAM_ELECTRICITY_ROW,
+    _UK_CBAM_STATUTORY_SOURCE,
+    _aml_country_risk_rows,
+    _export_control_cn_correlations_rows,
+    _export_control_entries_rows,
     _gpdo_statutory_rules,
     _openapi_31_schema_pack,
     _ukcore_fhir_r4_rules,
@@ -25,6 +31,40 @@ USITC_HTS_URL_TEMPLATE = "https://hts.usitc.gov/reststop/search?keyword={code}"
 UK_FCDO_SANCTIONS_URL = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv"
 US_OFAC_SDN_URL = "https://www.treasury.gov/ofac/downloads/sdn.csv"
 US_OFAC_ALT_URL = "https://www.treasury.gov/ofac/downloads/alt.csv"
+
+UK_CBAM_SECTOR_SOURCES: tuple[tuple[str, str, float, str], ...] = (
+    (
+        "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam/aluminium-default-values",
+        "ALUMINIUM",
+        10.0,
+        "DIRECT_ONLY",
+    ),
+    (
+        "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam/cement-default-values",
+        "CEMENT",
+        10.0,
+        "DIRECT_AND_INDIRECT",
+    ),
+    (
+        "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam/fertilisers-default-values",
+        "FERTILISERS",
+        0.0,
+        "DIRECT_AND_INDIRECT",
+    ),
+    (
+        "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam/hydrogen-default-values",
+        "HYDROGEN",
+        10.0,
+        "DIRECT_ONLY",
+    ),
+    (
+        "https://www.gov.uk/government/publications/check-the-default-values-for-the-carbon-border-adjustment-mechanism-cbam/iron-and-steel-default-values",
+        "IRON_AND_STEEL",
+        10.0,
+        "DIRECT_ONLY",
+    ),
+)
+MIN_UK_CBAM_CN_ROWS = 550
 
 DEFAULT_UK_COMMODITY_CODES: tuple[str, ...] = (
     "3209100000",
@@ -101,7 +141,16 @@ _REQUIRED_FCDO_BASE_HEADERS = frozenset({"Unique ID", "Name 6", "Regime Name"})
 _FCDO_TYPE_HEADERS = frozenset({"Designation Type", "Type"})
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 
-PackName = Literal["tariff", "sanctions", "validate", "planning", "snapshot_schema"]
+PackName = Literal[
+    "tariff",
+    "sanctions",
+    "validate",
+    "planning",
+    "cbam",
+    "aml",
+    "export_control",
+    "snapshot_schema",
+]
 DriftStatus = Literal["NO_DRIFT", "DATA_REFRESH_READY", "SCHEMA_DRIFT_DETECTED"]
 
 
@@ -946,6 +995,235 @@ def load_gpdo_statutory_rules() -> str:
     return _sha256_text(json.dumps(rules, sort_keys=True))
 
 
+_CBAM_CN_RE = re.compile(r"^\d{8}$")
+_CBAM_VALUE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*tCO2e\s+per\s+tonne$", re.IGNORECASE)
+
+
+class _CbamHtmlTableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_tr = False
+        self._in_td = False
+        self._current_row: list[str] = []
+        self._current_cell: list[str] = []
+        self.rows: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower == "tr":
+            self._in_tr = True
+            self._current_row = []
+        elif lower == "td" and self._in_tr:
+            self._in_td = True
+            self._current_cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower == "td" and self._in_td:
+            self._in_td = False
+            text = " ".join("".join(self._current_cell).split())
+            self._current_row.append(text)
+        elif lower == "tr" and self._in_tr:
+            self._in_tr = False
+            if self._current_row:
+                self.rows.append(self._current_row)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_td:
+            self._current_cell.append(data)
+
+
+def fetch_uk_cbam_defaults(
+    client: httpx.Client,
+) -> tuple[list[tuple[Any, ...]], str]:
+    rows: list[tuple[Any, ...]] = []
+    seen_cn: set[str] = set()
+    digest_hasher = hashlib.sha256()
+
+    for url, sector, uk_markup_pct, eu_emissions_scope in UK_CBAM_SECTOR_SOURCES:
+        resp = _strict_get(client, url)
+        raw_html = resp.text
+        digest_hasher.update(raw_html.encode("utf-8"))
+
+        parser = _CbamHtmlTableParser()
+        parser.feed(raw_html)
+        parser.close()
+
+        sector_count = 0
+        for cells in parser.rows:
+            if len(cells) < 3:
+                continue
+            cn_code = cells[0].replace(" ", "").replace(".", "")
+            description = cells[1].strip()
+            value_match = _CBAM_VALUE_RE.match(cells[2].strip())
+            if not _CBAM_CN_RE.match(cn_code) or not description or value_match is None:
+                continue
+            if cn_code in seen_cn:
+                raise SchemaDriftError(
+                    SchemaDriftDetail(
+                        pack_id="cbam",
+                        source="uk_cbam_defaults",
+                        error_signature=f"Duplicate UK CBAM CN code '{cn_code}' across sector pages",
+                        sample_payload_excerpt=_excerpt(raw_html),
+                    )
+                )
+            seen_cn.add(cn_code)
+            sector_count += 1
+            rows.append(
+                (
+                    cn_code,
+                    sector,
+                    description,
+                    1,
+                    1,
+                    float(value_match.group(1)),
+                    uk_markup_pct,
+                    eu_emissions_scope,
+                    _UK_CBAM_STATUTORY_SOURCE,
+                    "2026-10-16",
+                )
+            )
+
+        if sector_count == 0:
+            raise SchemaDriftError(
+                SchemaDriftDetail(
+                    pack_id="cbam",
+                    source="uk_cbam_defaults",
+                    error_signature=f"Parsed zero UK CBAM rows for sector '{sector}' from GOV.UK HTML",
+                    sample_payload_excerpt=_excerpt(raw_html),
+                )
+            )
+
+    if len(rows) < MIN_UK_CBAM_CN_ROWS:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="cbam",
+                source="uk_cbam_defaults",
+                error_signature=(
+                    f"Parsed only {len(rows)} UK CBAM CN rows across 5 sectors; "
+                    f"expected >= {MIN_UK_CBAM_CN_ROWS}"
+                ),
+                sample_payload_excerpt=json.dumps({"parsedUkRows": len(rows)}),
+            )
+        )
+
+    rows.append(EU_CBAM_ELECTRICITY_ROW)
+    digest_hasher.update(json.dumps(EU_CBAM_ELECTRICITY_ROW).encode("utf-8"))
+    return rows, digest_hasher.hexdigest()
+
+
+def load_aml_country_risk_schedule() -> tuple[list[tuple[Any, ...]], str]:
+    rows = _aml_country_risk_rows()
+    by_iso = {str(row[0]): row for row in rows}
+
+    fatf_black = {iso for iso, row in by_iso.items() if row[2] == "BLACK_LIST"}
+    fatf_grey = {iso for iso, row in by_iso.items() if row[2] == "GREY_LIST"}
+    uk_mlr = {iso for iso, row in by_iso.items() if row[3] == 1}
+    eu_annex_i = {iso for iso, row in by_iso.items() if row[4] == "ANNEX_I_BLACKLIST"}
+    eu_annex_ii = {iso for iso, row in by_iso.items() if row[4] == "ANNEX_II_GREYLIST"}
+    ofac_embargo = {iso for iso, row in by_iso.items() if row[6] == 1}
+    uk_arms = {iso for iso, row in by_iso.items() if row[5] == 1}
+
+    if not {"KP", "IR", "MM"}.issubset(fatf_black):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="aml",
+                source="aml_country_risk",
+                error_signature="AML schedule missing mandatory FATF Black List jurisdictions (KP, IR, MM)",
+                sample_payload_excerpt=json.dumps(sorted(fatf_black)),
+            )
+        )
+    if len(fatf_grey) < 18:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="aml",
+                source="aml_country_risk",
+                error_signature=f"AML schedule FATF Grey List has {len(fatf_grey)} entries; expected >= 18",
+                sample_payload_excerpt=json.dumps(sorted(fatf_grey)),
+            )
+        )
+    if uk_mlr != (fatf_black | fatf_grey):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="aml",
+                source="aml_country_risk",
+                error_signature="UK MLR 2017 HRTC flags out of sync with FATF Black/Grey lists",
+                sample_payload_excerpt=json.dumps(sorted(uk_mlr ^ (fatf_black | fatf_grey))),
+            )
+        )
+    if len(eu_annex_i) < 8 or len(eu_annex_ii) < 10:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="aml",
+                source="aml_country_risk",
+                error_signature=(
+                    f"EU non-cooperative tax list incomplete (Annex I={len(eu_annex_i)}, Annex II={len(eu_annex_ii)})"
+                ),
+                sample_payload_excerpt=json.dumps({"annex_i": len(eu_annex_i), "annex_ii": len(eu_annex_ii)}),
+            )
+        )
+    if not {"CU", "IR", "KP", "SY"}.issubset(ofac_embargo) or not {"RU", "BY", "CN"}.issubset(uk_arms):
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="aml",
+                source="aml_country_risk",
+                error_signature="AML schedule missing mandatory OFAC comprehensive or UK arms embargo jurisdictions",
+                sample_payload_excerpt=json.dumps({"ofac": sorted(ofac_embargo), "uk_arms": sorted(uk_arms)}),
+            )
+        )
+
+    return rows, _sha256_text(json.dumps(rows, sort_keys=True))
+
+
+def load_export_control_schedule() -> tuple[list[tuple[Any, ...]], list[tuple[str, str, str]], str]:
+    entries = _export_control_entries_rows()
+    correlations = _export_control_cn_correlations_rows()
+
+    categories = {int(row[1]) for row in entries}
+    missing_cats = sorted(set(range(10)) - categories)
+    if missing_cats or 99 not in categories:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="export_control",
+                source="export_control_schedule",
+                error_signature=(
+                    f"Export control schedule missing Dual-Use categories {missing_cats} or Military List (99)"
+                ),
+                sample_payload_excerpt=json.dumps(sorted(categories)),
+            )
+        )
+    if len(entries) < 30 or len(correlations) < 20:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="export_control",
+                source="export_control_schedule",
+                error_signature=(
+                    f"Export control schedule below minimum coverage (entries={len(entries)}, correlations={len(correlations)})"
+                ),
+                sample_payload_excerpt=json.dumps(
+                    {"entries": len(entries), "correlations": len(correlations)}
+                ),
+            )
+        )
+
+    valid_codes = {str(row[0]) for row in entries}
+    orphaned = [code for _prefix, code, _note in correlations if code not in valid_codes]
+    if orphaned:
+        raise SchemaDriftError(
+            SchemaDriftDetail(
+                pack_id="export_control",
+                source="export_control_schedule",
+                error_signature=f"Orphaned CN correlations referencing unknown control codes: {orphaned[:5]}",
+                sample_payload_excerpt=json.dumps(orphaned[:5]),
+            )
+        )
+
+    digest = _sha256_text(
+        json.dumps({"entries": entries, "correlations": correlations}, sort_keys=True)
+    )
+    return entries, correlations, digest
+
+
 def collect_upstream_snapshot_data(
     *,
     client: httpx.Client | None = None,
@@ -964,6 +1242,10 @@ def collect_upstream_snapshot_data(
     us_rows: list[tuple[Any, ...]] = []
     sanctions_rows: list[tuple[Any, ...]] = []
     alias_rows: list[tuple[Any, ...]] = []
+    cbam_rows: list[tuple[Any, ...]] = []
+    aml_rows: list[tuple[Any, ...]] = []
+    ec_entries: list[tuple[Any, ...]] = []
+    ec_correlations: list[tuple[str, str, str]] = []
 
     try:
         try:
@@ -1005,6 +1287,25 @@ def collect_upstream_snapshot_data(
             source_digests["gpdo_statutory_rules"] = load_gpdo_statutory_rules()
         except SchemaDriftError as exc:
             drifts.append(exc.detail)
+
+        try:
+            cbam_rows, source_digests["uk_cbam_defaults"] = fetch_uk_cbam_defaults(active_client)
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            aml_rows, source_digests["aml_country_risk"] = load_aml_country_risk_schedule()
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
+
+        try:
+            (
+                ec_entries,
+                ec_correlations,
+                source_digests["export_control_schedule"],
+            ) = load_export_control_schedule()
+        except SchemaDriftError as exc:
+            drifts.append(exc.detail)
     finally:
         if owns_client:
             active_client.close()
@@ -1032,6 +1333,10 @@ def collect_upstream_snapshot_data(
         "sanctions_entries": sanctions_rows,
         "sanctions_aliases": alias_rows,
         "uk_companies": list(DEFAULT_UK_COMPANIES),
+        "cbam_cn_rules": cbam_rows,
+        "aml_country_risk": aml_rows,
+        "export_control_entries": ec_entries,
+        "export_control_cn_correlations": ec_correlations,
         "source_digests": source_digests,
     }
     return UpstreamDriftReport(

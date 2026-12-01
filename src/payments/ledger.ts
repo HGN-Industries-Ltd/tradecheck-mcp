@@ -11,7 +11,7 @@ export const SettlementLedgerRecordSchema = z
   .object({
     eventId: z.string().uuid(),
     recordedAtUtc: z.string().datetime(),
-    rail: z.enum(["x402", "stripe_mpp", "mcp_marketplace_key"]),
+    rail: z.enum(["x402", "stripe_mpp", "mcp_marketplace_key", "bearer_api_key"]),
     settlementId: z.string().min(1),
     packId: z.union([PackIdSchema, z.literal("custom")]),
     toolName: z.string().min(1),

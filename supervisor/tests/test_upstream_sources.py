@@ -10,6 +10,7 @@ import respx
 from supervisor.circuit_breakers import FatalHttpStatusError
 from supervisor.snapshot_builder import build_snapshot
 from supervisor.upstream_sources import (
+    UK_CBAM_SECTOR_SOURCES,
     UK_FCDO_SANCTIONS_URL,
     UK_TRADE_TARIFF_URL_TEMPLATE,
     US_OFAC_ALT_URL,
@@ -25,6 +26,25 @@ from supervisor.upstream_sources import (
     load_gpdo_statutory_rules,
     load_openapi_and_ukcore_rules,
 )
+
+
+def _mock_sample_cbam_pages() -> None:
+    sector_specs = {
+        "ALUMINIUM": (76010000, 58, "Aluminium slab"),
+        "CEMENT": (25230000, 6, "Cement clinker"),
+        "FERTILISERS": (28080000, 27, "Nitric acid"),
+        "HYDROGEN": (28041000, 1, "Hydrogen"),
+        "IRON_AND_STEEL": (72010000, 478, "Iron and steel"),
+    }
+    for url, sector, _markup, _eu_scope in UK_CBAM_SECTOR_SOURCES:
+        base_code, count, label = sector_specs[sector]
+        rows = "".join(
+            f"<tr><td>{base_code + i:08d}</td><td>{label} {i}</td><td>1.500 tCO2e per tonne</td></tr>"
+            for i in range(count)
+        )
+        respx.get(url).mock(
+            return_value=httpx.Response(200, text=f"<html><body><table>{rows}</table></body></html>")
+        )
 
 
 def _sample_uk_tariff_json(code: str = "3209100000") -> dict[str, object]:
@@ -107,6 +127,7 @@ def test_collect_upstream_data_builds_verified_production_snapshot(tmp_path: Pat
     respx.get(US_OFAC_ALT_URL).mock(
         return_value=httpx.Response(200, text=SAMPLE_OFAC_ALT_CSV)
     )
+    _mock_sample_cbam_pages()
 
     with create_strict_http_client() as client:
         report = collect_upstream_snapshot_data(
@@ -172,6 +193,7 @@ def test_fcdo_renamed_columns_trigger_schema_drift_detected() -> None:
     respx.get(US_OFAC_SDN_URL).mock(
         return_value=httpx.Response(200, text=SAMPLE_OFAC_SDN_CSV)
     )
+    _mock_sample_cbam_pages()
 
     with create_strict_http_client() as client:
         report = collect_upstream_snapshot_data(
@@ -223,6 +245,7 @@ def test_tariff_and_ofac_schema_drift_variants() -> None:
     respx.get(US_OFAC_SDN_URL).mock(
         return_value=httpx.Response(200, text="not_a_number,name,type,prog,1,2,3,4,5,6,7,8\n")
     )
+    _mock_sample_cbam_pages()
 
     with create_strict_http_client() as client:
         report = collect_upstream_snapshot_data(

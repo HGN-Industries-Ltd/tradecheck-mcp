@@ -1,6 +1,14 @@
 import { z } from "zod";
 
-export const ALL_PACK_IDS = ["tariff", "validate", "sanctions", "planning"] as const;
+export const ALL_PACK_IDS = [
+  "tariff",
+  "validate",
+  "sanctions",
+  "planning",
+  "cbam",
+  "aml",
+  "export_control",
+] as const;
 export const PackIdSchema = z.enum(ALL_PACK_IDS);
 export type PackId = z.infer<typeof PackIdSchema>;
 
@@ -80,6 +88,25 @@ const EnvSchema = z
       z.string().trim().min(16).optional()
     ),
     STRIPE_CHECKOUT_URL: optionalHttpsOrHttpUrl,
+    STRIPE_CREDIT_PACK_URL: optionalHttpsOrHttpUrl,
+    STRIPE_WEBHOOK_SECRET: optionalTrimmedString,
+    STRIPE_PRO_PRICE_ID: optionalTrimmedString,
+    STRIPE_CREDIT_PACK_PRICE_ID: optionalTrimmedString,
+    STRIPE_TEMPO_DEPOSIT_ADDRESS: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{40}$/, "STRIPE_TEMPO_DEPOSIT_ADDRESS must be a 0x-prefixed 40-hex EVM address.")
+        .optional()
+    ),
+    API_KEY_STORE_MODE: z.enum(["disabled", "memory", "firestore"]).default("disabled"),
+    GCP_PROJECT_ID: optionalTrimmedString,
+    SMTP_HOST: optionalTrimmedString,
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+    SMTP_USERNAME: optionalTrimmedString,
+    SMTP_PASSWORD: optionalTrimmedString,
+    DEAD_LETTER_FROM_EMAIL: optionalTrimmedString,
     MCP_MARKETPLACE_API_KEY: optionalTrimmedString,
     MCP_MARKETPLACE_VERIFY_URL: optionalHttpsOrHttpUrl,
   })
@@ -93,7 +120,10 @@ const EnvSchema = z
     }
 
     const hasAnyStripeMppSecret = Boolean(
-      data.STRIPE_SECRET_KEY || data.STRIPE_PROFILE_ID || data.MPP_SECRET_KEY
+      data.STRIPE_SECRET_KEY ||
+        data.STRIPE_PROFILE_ID ||
+        data.MPP_SECRET_KEY ||
+        data.STRIPE_TEMPO_DEPOSIT_ADDRESS
     );
     if (
       hasAnyStripeMppSecret &&
@@ -107,6 +137,28 @@ const EnvSchema = z
         path: ["STRIPE_SECRET_KEY"],
         message:
           "Stripe MPP requires STRIPE_SECRET_KEY, STRIPE_PROFILE_ID, MPP_SECRET_KEY, and STRIPE_CHECKOUT_URL.",
+      });
+    }
+    if (data.STRIPE_WEBHOOK_SECRET && data.API_KEY_STORE_MODE === "disabled") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["API_KEY_STORE_MODE"],
+        message:
+          "STRIPE_WEBHOOK_SECRET requires API_KEY_STORE_MODE to be 'firestore' or 'memory'.",
+      });
+    }
+    const hasAnySmtpSetting = Boolean(
+      data.SMTP_HOST || data.SMTP_USERNAME || data.SMTP_PASSWORD || data.DEAD_LETTER_FROM_EMAIL
+    );
+    if (
+      hasAnySmtpSetting &&
+      (!data.SMTP_HOST || !data.SMTP_USERNAME || !data.SMTP_PASSWORD || !data.DEAD_LETTER_FROM_EMAIL)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SMTP_HOST"],
+        message:
+          "SMTP welcome email requires SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, and DEAD_LETTER_FROM_EMAIL.",
       });
     }
     if (data.MCP_MARKETPLACE_API_KEY && !data.MCP_MARKETPLACE_VERIFY_URL) {
@@ -131,6 +183,7 @@ const EnvSchema = z
         ["PUBLIC_BASE_URL", data.PUBLIC_BASE_URL],
         ["X402_FACILITATOR_URL", data.X402_FACILITATOR_URL],
         ["STRIPE_CHECKOUT_URL", data.STRIPE_CHECKOUT_URL],
+        ["STRIPE_CREDIT_PACK_URL", data.STRIPE_CREDIT_PACK_URL],
         ["MCP_MARKETPLACE_VERIFY_URL", data.MCP_MARKETPLACE_VERIFY_URL],
       ];
       for (const [field, urlValue] of httpsFields) {
@@ -153,11 +206,12 @@ const EnvSchema = z
       const hasMarketplace = Boolean(
         data.MCP_MARKETPLACE_API_KEY && data.MCP_MARKETPLACE_VERIFY_URL
       );
-      if (!hasX402 && !hasStripe && !hasMarketplace) {
+      const hasBearerApiKeys = data.API_KEY_STORE_MODE !== "disabled";
+      if (!hasX402 && !hasStripe && !hasMarketplace && !hasBearerApiKeys) {
         ctx.addIssue({
           code: "custom",
           message:
-            "Production mode requires at least one payment rail configured (x402, Stripe MPP, or MCP Marketplace).",
+            "Production mode requires at least one payment rail configured (x402, Stripe MPP, Bearer API keys, or MCP Marketplace).",
         });
       }
     }

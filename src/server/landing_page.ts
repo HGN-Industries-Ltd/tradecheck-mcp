@@ -337,7 +337,9 @@ export function renderLandingPage(
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const mcpUrl = `${baseUrl}/mcp`;
   const checkoutHref = safeExternalHref(config.STRIPE_CHECKOUT_URL);
+  const creditPackHref = safeExternalHref(config.STRIPE_CREDIT_PACK_URL);
   const stripeActive = Boolean(config.STRIPE_PROFILE_ID && config.STRIPE_SECRET_KEY);
+  const bearerKeysActive = config.API_KEY_STORE_MODE !== "disabled";
 
   const railItems: string[] = [];
   if (config.X402_RECEIVER_ADDRESS) {
@@ -346,11 +348,32 @@ export function renderLandingPage(
     );
   }
   if (stripeActive && config.STRIPE_PROFILE_ID) {
+    const tempoNote = config.STRIPE_TEMPO_DEPOSIT_ADDRESS
+      ? ` Tempo stablecoin micropayments enabled from $0.01 USD (exact per-call pricing; deposit <code>${escapeHtml(config.STRIPE_TEMPO_DEPOSIT_ADDRESS)}</code>).`
+      : "";
     const checkoutNote = checkoutHref
       ? ` Browser requests redirect to <a href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Stripe Checkout</a>.`
       : "";
     railItems.push(
-      `<li class="card"><div class="rail-title">Stripe Machine Payments Protocol (MPP)</div><div class="rail-detail">Profile <code>${escapeHtml(config.STRIPE_PROFILE_ID)}</code> ($${STRIPE_MPP_MIN_AMOUNT_USD.toFixed(2)} USD minimum per card charge; use bulk tools at $0.75&ndash;$1.00 for $0.03&ndash;$0.05/item card economics).${checkoutNote}</div></li>`
+      `<li class="card"><div class="rail-title">Stripe Machine Payments Protocol (MPP)</div><div class="rail-detail">Profile <code>${escapeHtml(config.STRIPE_PROFILE_ID)}</code> ($${STRIPE_MPP_MIN_AMOUNT_USD.toFixed(2)} USD minimum per card charge; use bulk tools at $0.75&ndash;$1.00 for $0.03&ndash;$0.05/item card economics).${tempoNote}${checkoutNote}</div></li>`
+    );
+  }
+  if (bearerKeysActive) {
+    const checkoutLinks: string[] = [];
+    if (checkoutHref) {
+      checkoutLinks.push(
+        `<a href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">$29/mo Pro (1,500 calls/mo)</a>`
+      );
+    }
+    if (creditPackHref) {
+      checkoutLinks.push(
+        `<a href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">$10 Credit Pack (250 calls)</a>`
+      );
+    }
+    const linksNote =
+      checkoutLinks.length > 0 ? ` Instant key checkout: ${checkoutLinks.join(" &middot; ")}.` : "";
+    railItems.push(
+      `<li class="card"><div class="rail-title">Bearer API Key (Auto-Provisioned)</div><div class="rail-detail">Send <code>Authorization: Bearer pmcp_live_...</code> (1 call per single tool, 10 calls per bulk/batch tool).${linksNote}</div></li>`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {
@@ -362,7 +385,7 @@ export function renderLandingPage(
   const railsSection =
     railItems.length > 0
       ? `<ul class="rail-list">${railItems.join("")}</ul>`
-      : `<div class="notice"><strong>Development standby:</strong> No live payment rail is configured in this environment. Set <code>X402_RECEIVER_ADDRESS</code>, <code>STRIPE_PROFILE_ID</code>, or <code>MCP_MARKETPLACE_API_KEY</code> to enable HTTP 402 billing.</div>`;
+      : `<div class="notice"><strong>Development standby:</strong> No live payment rail is configured in this environment. Set <code>X402_RECEIVER_ADDRESS</code>, <code>STRIPE_PROFILE_ID</code>, <code>API_KEY_STORE_MODE</code>, or <code>MCP_MARKETPLACE_API_KEY</code> to enable HTTP 402 billing.</div>`;
 
   const stripePriceColHeader = stripeActive ? `<th class="num">Stripe MPP</th>` : "";
   const toolsSection =
@@ -396,7 +419,10 @@ export function renderLandingPage(
   ].join("\n");
 
   const checkoutCta = checkoutHref
-    ? `<a class="btn" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Stripe Checkout</a>`
+    ? `<a class="btn" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a>`
+    : "";
+  const creditPackCta = creditPackHref
+    ? `<a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a>`
     : "";
 
   const html = `<!DOCTYPE html>
@@ -421,6 +447,7 @@ export function renderLandingPage(
         <a class="btn btn-primary" href="/llms.txt">Read /llms.txt</a>
         <a class="btn" href="/health">Health &amp; Checksum</a>
         ${checkoutCta}
+        ${creditPackCta}
         <a class="btn" href="https://github.com/HGN-ind/PaidMCP" rel="noopener noreferrer">GitHub Repository</a>
       </div>
     </header>

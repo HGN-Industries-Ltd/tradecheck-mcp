@@ -106,6 +106,64 @@ export interface GpdoStatutoryRuleRecord {
   readonly effectiveFrom: string;
 }
 
+export type CbamSector =
+  | "CEMENT"
+  | "IRON_AND_STEEL"
+  | "ALUMINIUM"
+  | "FERTILISERS"
+  | "HYDROGEN"
+  | "ELECTRICITY";
+
+export type CbamEuEmissionsScope = "DIRECT_ONLY" | "DIRECT_AND_INDIRECT";
+
+export interface CbamCnRuleRecord {
+  readonly cnCode: string;
+  readonly sector: CbamSector;
+  readonly description: string;
+  readonly ukCbamInScope: boolean;
+  readonly euCbamInScope: boolean;
+  readonly ukDefaultTco2ePerTonne: number | null;
+  readonly ukMarkupPct: number;
+  readonly euEmissionsScope: CbamEuEmissionsScope;
+  readonly statutorySource: string;
+  readonly effectiveFrom: string;
+}
+
+export type AmlFatfStatus = "BLACK_LIST" | "GREY_LIST" | "NONE";
+export type AmlEuTaxStatus = "ANNEX_I_BLACKLIST" | "ANNEX_II_GREYLIST" | "NONE";
+
+export interface AmlCountryRiskRecord {
+  readonly iso2: string;
+  readonly countryName: string;
+  readonly fatfStatus: AmlFatfStatus;
+  readonly ukMlrHighRisk: boolean;
+  readonly euTaxStatus: AmlEuTaxStatus;
+  readonly ukArmsEmbargo: boolean;
+  readonly ofacComprehensiveEmbargo: boolean;
+  readonly euRestrictiveMeasures: boolean;
+  readonly statutorySources: readonly string[];
+  readonly effectiveFrom: string;
+}
+
+export type ExportControlRegimeList = "DUAL_USE_ANNEX_I" | "UK_MILITARY_LIST";
+
+export interface ExportControlEntryRecord {
+  readonly controlCode: string;
+  readonly category: number;
+  readonly groupCode: string;
+  readonly regimeList: ExportControlRegimeList;
+  readonly title: string;
+  readonly technicalSummary: string;
+  readonly statutoryCitation: string;
+  readonly effectiveFrom: string;
+}
+
+export interface ExportControlCorrelationMatch {
+  readonly cnPrefix: string;
+  readonly matchNote: string;
+  readonly entry: ExportControlEntryRecord;
+}
+
 const NumberMapSchema = z.record(z.string(), z.number());
 const StringArraySchema = z.array(z.string());
 const JsonObjectSchema = z.record(z.string(), z.unknown());
@@ -119,6 +177,10 @@ const CORE_SNAPSHOT_TABLES = [
   "uk_companies",
   "validation_rule_packs",
   "gpdo_statutory_rules",
+  "cbam_cn_rules",
+  "aml_country_risk",
+  "export_control_entries",
+  "export_control_cn_correlations",
 ] as const;
 
 function computeFileSha256(filePath: string): string {
@@ -471,6 +533,182 @@ export class ReadOnlySnapshotStore {
       siCitation: String(row["si_citation"]),
       classCode: String(row["class_code"]),
       rule: JsonObjectSchema.parse(JSON.parse(String(row["rule_json"]))),
+      effectiveFrom: String(row["effective_from"]),
+    };
+  }
+
+  getCbamRule(cnCode: string): CbamCnRuleRecord | null {
+    const digits = cnCode.replace(/[\s.]/g, "");
+    if (!/^\d{8,}$/.test(digits)) {
+      return null;
+    }
+    const normalized = digits.slice(0, 8);
+    const row = this.db
+      .prepare(
+        `SELECT cn_code, sector, description, uk_cbam_in_scope, eu_cbam_in_scope,
+                uk_default_tco2e_per_tonne, uk_markup_pct, eu_emissions_scope,
+                statutory_source, effective_from
+         FROM cbam_cn_rules
+         WHERE cn_code = ?`
+      )
+      .get(normalized) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      cnCode: String(row["cn_code"]),
+      sector: String(row["sector"]) as CbamSector,
+      description: String(row["description"]),
+      ukCbamInScope: Number(row["uk_cbam_in_scope"]) === 1,
+      euCbamInScope: Number(row["eu_cbam_in_scope"]) === 1,
+      ukDefaultTco2ePerTonne:
+        row["uk_default_tco2e_per_tonne"] === null
+          ? null
+          : Number(row["uk_default_tco2e_per_tonne"]),
+      ukMarkupPct: Number(row["uk_markup_pct"]),
+      euEmissionsScope: String(row["eu_emissions_scope"]) as CbamEuEmissionsScope,
+      statutorySource: String(row["statutory_source"]),
+      effectiveFrom: String(row["effective_from"]),
+    };
+  }
+
+  getAmlCountryRisk(iso2: string): AmlCountryRiskRecord | null {
+    const normalized = iso2.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(normalized)) {
+      return null;
+    }
+    const row = this.db
+      .prepare(
+        `SELECT iso2, country_name, fatf_status, uk_mlr_high_risk, eu_tax_status,
+                uk_arms_embargo, ofac_comprehensive_embargo, eu_restrictive_measures,
+                statutory_sources_json, effective_from
+         FROM aml_country_risk
+         WHERE iso2 = ?`
+      )
+      .get(normalized) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      iso2: String(row["iso2"]),
+      countryName: String(row["country_name"]),
+      fatfStatus: String(row["fatf_status"]) as AmlFatfStatus,
+      ukMlrHighRisk: Number(row["uk_mlr_high_risk"]) === 1,
+      euTaxStatus: String(row["eu_tax_status"]) as AmlEuTaxStatus,
+      ukArmsEmbargo: Number(row["uk_arms_embargo"]) === 1,
+      ofacComprehensiveEmbargo: Number(row["ofac_comprehensive_embargo"]) === 1,
+      euRestrictiveMeasures: Number(row["eu_restrictive_measures"]) === 1,
+      statutorySources: StringArraySchema.parse(
+        JSON.parse(String(row["statutory_sources_json"]))
+      ),
+      effectiveFrom: String(row["effective_from"]),
+    };
+  }
+
+  getExportControlEntry(controlCode: string): ExportControlEntryRecord | null {
+    const normalized = controlCode.trim().toUpperCase();
+    if (normalized.length === 0) {
+      return null;
+    }
+    const row = this.db
+      .prepare(
+        `SELECT control_code, category, group_code, regime_list, title,
+                technical_summary, statutory_citation, effective_from
+         FROM export_control_entries
+         WHERE control_code = ?`
+      )
+      .get(normalized) as Record<string, unknown> | undefined;
+
+    return row ? this.mapExportControlEntry(row) : null;
+  }
+
+  searchExportControlEntries(params: {
+    readonly category?: number | undefined;
+    readonly keyword?: string | undefined;
+    readonly limit?: number | undefined;
+  }): readonly ExportControlEntryRecord[] {
+    const clauses: string[] = [];
+    const bindings: Array<string | number> = [];
+
+    if (params.category !== undefined) {
+      clauses.push("category = ?");
+      bindings.push(params.category);
+    }
+
+    const trimmedKeyword = params.keyword?.trim().toLowerCase();
+    if (trimmedKeyword !== undefined && trimmedKeyword.length > 0) {
+      const escaped = trimmedKeyword.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const pattern = `%${escaped}%`;
+      clauses.push(
+        "(LOWER(control_code) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(technical_summary) LIKE ? ESCAPE '\\' OR LOWER(statutory_citation) LIKE ? ESCAPE '\\')"
+      );
+      bindings.push(pattern, pattern, pattern, pattern);
+    }
+
+    const resolvedLimit = Math.max(1, Math.min(params.limit ?? 20, 50));
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(
+        `SELECT control_code, category, group_code, regime_list, title,
+                technical_summary, statutory_citation, effective_from
+         FROM export_control_entries
+         ${whereSql}
+         ORDER BY category ASC, control_code ASC
+         LIMIT ?`
+      )
+      .all(...bindings, resolvedLimit) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => this.mapExportControlEntry(row));
+  }
+
+  findExportControlCorrelationsByCn(cnCode: string): readonly ExportControlCorrelationMatch[] {
+    const digits = cnCode.replace(/[\s.]/g, "");
+    if (!/^\d{4,}$/.test(digits)) {
+      return [];
+    }
+
+    const prefixes = new Set<string>();
+    for (const len of [4, 6, 8, 10]) {
+      if (digits.length >= len) {
+        prefixes.add(digits.slice(0, len));
+      }
+    }
+    prefixes.add(digits);
+    const prefixList = Array.from(prefixes);
+    const placeholders = prefixList.map(() => "?").join(", ");
+
+    const rows = this.db
+      .prepare(
+        `SELECT c.cn_prefix, c.match_note,
+                e.control_code, e.category, e.group_code, e.regime_list,
+                e.title, e.technical_summary, e.statutory_citation, e.effective_from
+         FROM export_control_cn_correlations AS c
+         INNER JOIN export_control_entries AS e ON e.control_code = c.control_code
+         WHERE c.cn_prefix IN (${placeholders})
+         ORDER BY LENGTH(c.cn_prefix) DESC, e.control_code ASC, c.id ASC`
+      )
+      .all(...prefixList) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => ({
+      cnPrefix: String(row["cn_prefix"]),
+      matchNote: String(row["match_note"]),
+      entry: this.mapExportControlEntry(row),
+    }));
+  }
+
+  private mapExportControlEntry(row: Record<string, unknown>): ExportControlEntryRecord {
+    return {
+      controlCode: String(row["control_code"]),
+      category: Number(row["category"]),
+      groupCode: String(row["group_code"]),
+      regimeList: String(row["regime_list"]) as ExportControlRegimeList,
+      title: String(row["title"]),
+      technicalSummary: String(row["technical_summary"]),
+      statutoryCitation: String(row["statutory_citation"]),
       effectiveFrom: String(row["effective_from"]),
     };
   }

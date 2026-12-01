@@ -1,4 +1,6 @@
+import { Store } from "mppx/server";
 import { describe, expect, it, vi } from "vitest";
+import { createFirestoreMppxStore } from "../../src/payments/mppx_firestore_store.js";
 import {
   STRIPE_CLIENT_TIMEOUT_MS,
   STRIPE_MPP_MIN_AMOUNT_USD,
@@ -251,5 +253,183 @@ describe("StripeMppVerifier", () => {
         signal: preAborted.signal,
       })
     ).rejects.toThrow(/client_gone/);
+  });
+
+  it("composes Tempo ($0.05 / 50000 units) and Stripe SPT ($0.50 floor) offers when tempoDepositAddress is configured", async () => {
+    const tempoAddress = "0x2222222222222222222222222222222222222222";
+    const verifier = new StripeMppVerifier({
+      secretKey: "sk_test_00000000000000000000",
+      profileId: "prof_tempo_123",
+      mppSecretKey: "0123456789abcdef0123456789abcdef",
+      browserCheckoutUrl: "https://buy.stripe.com/test_paidmcp",
+      tempoDepositAddress: tempoAddress,
+    });
+
+    const result = await verifier.buildChallengeHeader({
+      amountUsd: 0.05,
+      toolName: "sanctions_screen_entity",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+
+    expect(result.wwwAuthenticate).toContain('method="tempo"');
+    expect(result.wwwAuthenticate).toContain('method="stripe"');
+
+    // Decode every base64url request blob inside the composed WWW-Authenticate header
+    const decodedRequests = Array.from(
+      result.wwwAuthenticate.matchAll(/method="([^"]+)"[^,]*,\s*intent="charge",\s*request="([^"]+)"/g)
+    ).map((match) => ({
+      method: match[1]!,
+      request: JSON.parse(Buffer.from(match[2]!, "base64url").toString("utf8")) as Record<
+        string,
+        unknown
+      >,
+    }));
+    const tempoOffer = decodedRequests.find((entry) => entry.method === "tempo");
+    const stripeOffer = decodedRequests.find((entry) => entry.method === "stripe");
+    expect(tempoOffer).toBeDefined();
+    expect(tempoOffer?.request["amount"]).toBe("50000");
+    expect(String(tempoOffer?.request["recipient"]).toLowerCase()).toBe(tempoAddress.toLowerCase());
+    expect(stripeOffer).toBeDefined();
+    expect(stripeOffer?.request["amount"]).toBe("50");
+
+    expect(result.challenge).toEqual({
+      rail: "stripe_mpp",
+      amountUsd: 0.5,
+      profileId: "prof_tempo_123",
+      browserCheckoutUrl:
+        "https://buy.stripe.com/test_paidmcp?source=mcp_browser&tool=sanctions_screen_entity",
+      tempoEnabled: true,
+      tempoAmountUsd: 0.05,
+      tempoDepositAddress: tempoAddress,
+    });
+  });
+
+  it("records exact Tempo settledAmountUsd ($0.05) vs Stripe SPT card floor ($0.50) based on receipt method", async () => {
+    const tempoReceipt = Buffer.from(
+      JSON.stringify({ method: "tempo", status: "success", reference: "0xtempo_tx_abc" })
+    ).toString("base64url");
+    const stripeReceipt = Buffer.from(
+      JSON.stringify({ method: "stripe", status: "success", reference: "pi_card_xyz" })
+    ).toString("base64url");
+
+    const factory: MppxChargeFactory = () => async (req: Request) => {
+      const auth = req.headers.get("authorization");
+      const receipt = auth === "Payment tempo_ok" ? tempoReceipt : stripeReceipt;
+      return {
+        status: 200 as const,
+        withReceipt: (res: Response) => {
+          const headers = new Headers(res.headers);
+          headers.set("Payment-Receipt", receipt);
+          return new Response(res.body, { status: res.status, headers });
+        },
+      };
+    };
+
+    const verifier = new StripeMppVerifier({
+      secretKey: "sk_test_123",
+      profileId: "prof_tempo_123",
+      mppSecretKey: "0123456789abcdef0123456789abcdef",
+      browserCheckoutUrl: "https://buy.stripe.com/test_paidmcp",
+      tempoDepositAddress: "0x2222222222222222222222222222222222222222",
+      chargeFactory: factory,
+    });
+
+    const tempoRes = await verifier.verifySharedPaymentToken("Payment tempo_ok", {
+      amountUsd: 0.05,
+      toolName: "sanctions_screen_entity",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+    expect(tempoRes.outcome).toEqual({
+      ok: true,
+      rail: "stripe_mpp",
+      settlementId: "0xtempo_tx_abc",
+    });
+    expect(tempoRes.settledAmountUsd).toBe(0.05);
+
+    const cardRes = await verifier.verifySharedPaymentToken("Payment stripe_ok", {
+      amountUsd: 0.05,
+      toolName: "sanctions_screen_entity",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+    expect(cardRes.outcome).toEqual({
+      ok: true,
+      rail: "stripe_mpp",
+      settlementId: "pi_card_xyz",
+    });
+    expect(cardRes.settledAmountUsd).toBe(0.5);
+  });
+});
+
+describe("createFirestoreMppxStore", () => {
+  it("supports get, put, delete, BigInt round-trip, and atomic update/tryClaim via Firestore runTransaction", async () => {
+    const docs = new Map<string, Record<string, unknown>>();
+    const makeDocRef = (id: string) => ({
+      id,
+      get: async () => {
+        const val = docs.get(id);
+        return {
+          exists: val !== undefined,
+          data: () => (val ? structuredClone(val) : undefined),
+          get: (field: string) => val?.[field],
+        };
+      },
+      set: async (data: Record<string, unknown>) => {
+        docs.set(id, structuredClone(data));
+      },
+      delete: async () => {
+        docs.delete(id);
+      },
+    });
+    const fakeFirestore = {
+      collection: (_name: string) => ({
+        doc: (id: string) => makeDocRef(id),
+      }),
+      runTransaction: async <T>(
+        fn: (tx: {
+          get: (ref: ReturnType<typeof makeDocRef>) => Promise<unknown>;
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => void;
+          delete: (ref: ReturnType<typeof makeDocRef>) => void;
+        }) => Promise<T>
+      ): Promise<T> => {
+        const tx = {
+          get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+            docs.set(ref.id, structuredClone(data));
+          },
+          delete: (ref: ReturnType<typeof makeDocRef>) => {
+            docs.delete(ref.id);
+          },
+        };
+        return fn(tx);
+      },
+    };
+
+    const store = createFirestoreMppxStore(fakeFirestore as never, "mppx_store_test");
+
+    // Keys with slashes/colons are hashed cleanly and values with BigInt round-trip
+    const complexKey = "mppx:charge:tempo/0xabc/123";
+    expect(await store.get(complexKey)).toBeNull();
+    await store.put(complexKey, { totalFee: 12345678901234567890n, count: 2 });
+    expect(await store.get(complexKey)).toEqual({ totalFee: 12345678901234567890n, count: 2 });
+
+    // Atomic update supports set, noop, and delete
+    const nextVal = await store.update(complexKey, (cur) => {
+      const prev = cur as { totalFee: bigint; count: number } | null;
+      const updated = { totalFee: (prev?.totalFee ?? 0n) + 1n, count: (prev?.count ?? 0) + 1 };
+      return { op: "set", value: updated, result: updated.count };
+    });
+    expect(nextVal).toBe(3);
+    expect(await store.get(complexKey)).toEqual({ totalFee: 12345678901234567891n, count: 3 });
+
+    // Replay protection via Store.tryClaim + Store.releaseClaim works atomically
+    const replayKey = "mppx:charge:replay:0xhash1";
+    const expires = Date.now() + 60_000;
+    expect(await Store.tryClaim(store, replayKey, expires, "owner-1")).toBe(true);
+    expect(await Store.tryClaim(store, replayKey, expires, "owner-2")).toBe(false);
+    await Store.releaseClaim(store, replayKey, "owner-1");
+    expect(await Store.tryClaim(store, replayKey, expires, "owner-2")).toBe(true);
+
+    await store.delete(complexKey);
+    expect(await store.get(complexKey)).toBeNull();
   });
 });

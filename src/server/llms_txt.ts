@@ -72,11 +72,28 @@ export function renderLlmsTxt(
     );
   }
   if (config.STRIPE_PROFILE_ID) {
+    const tempoNote = config.STRIPE_TEMPO_DEPOSIT_ADDRESS
+      ? ` Stripe Tempo stablecoin micropayments enabled from $0.01 USD (exact per-call pricing; deposit \`${config.STRIPE_TEMPO_DEPOSIT_ADDRESS}\`).`
+      : "";
     const checkoutNote = config.STRIPE_CHECKOUT_URL
       ? ` Browser requests (\`Accept: text/html\`) redirect to \`${config.STRIPE_CHECKOUT_URL}\`.`
       : "";
     rails.push(
-      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\` ($0.50 USD minimum per card charge; use bulk tools at $0.75-$1.00 or x402 for $0.03-$0.07 micropayments). Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
+      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\` ($0.50 USD minimum per card charge; use bulk tools at $0.75-$1.00 or x402 for $0.03-$0.07 micropayments).${tempoNote} Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
+    );
+  }
+  if (config.API_KEY_STORE_MODE !== "disabled") {
+    const checkoutOptions: string[] = [];
+    if (config.STRIPE_CHECKOUT_URL) {
+      checkoutOptions.push(`$29/mo Pro (1,500 calls/mo): \`${config.STRIPE_CHECKOUT_URL}\``);
+    }
+    if (config.STRIPE_CREDIT_PACK_URL) {
+      checkoutOptions.push(`$10 Credit Pack (250 calls): \`${config.STRIPE_CREDIT_PACK_URL}\``);
+    }
+    const checkoutSummary =
+      checkoutOptions.length > 0 ? ` Instant checkout: ${checkoutOptions.join(" | ")}.` : "";
+    rails.push(
+      `- **Bearer API Key (Auto-Provisioned):** Send \`Authorization: Bearer pmcp_live_...\` (1 call per single tool, 10 calls per bulk/batch tool).${checkoutSummary}`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {
@@ -86,7 +103,7 @@ export function renderLlmsTxt(
   }
   if (rails.length === 0) {
     rails.push(
-      `- **Development Mode:** Configure \`X402_RECEIVER_ADDRESS\`, \`STRIPE_PROFILE_ID\`, or \`MCP_MARKETPLACE_API_KEY\` to advertise active production rails.`
+      `- **Development Mode:** Configure \`X402_RECEIVER_ADDRESS\`, \`STRIPE_PROFILE_ID\`, \`API_KEY_STORE_MODE\`, or \`MCP_MARKETPLACE_API_KEY\` to advertise active production rails.`
     );
   }
   lines.push(...rails, "", "## Deterministic Tools");

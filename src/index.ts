@@ -28,6 +28,9 @@ export {
   type SnapshotSyncResult,
 } from "./storage/gcs_sync.js";
 export { composeRegistry } from "./packs/composer.js";
+export { registerAmlPack } from "./packs/aml/index.js";
+export { registerCbamPack } from "./packs/cbam/index.js";
+export { registerExportControlPack } from "./packs/export_control/index.js";
 export { registerPlanningPack } from "./packs/planning/index.js";
 export { registerSanctionsPack } from "./packs/sanctions/index.js";
 export { registerTariffPack } from "./packs/tariff/index.js";

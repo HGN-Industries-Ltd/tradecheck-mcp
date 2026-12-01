@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "builtAtUtc": "2026-11-29T20:55:23Z",
-  "sqliteSha256": "9831e2b0b013ad1db8167780bd0c7fe0c2ff18efa00611d6606522ef67c7a1cb",
+  "builtAtUtc": "2026-12-01T20:31:56Z",
+  "sqliteSha256": "d3a54a3816032f142ebc29eca9e321a62d264b669d90bd766f67f21f106c966f",
   "rowCounts": {
     "uk_tariff_commodities": 4,
     "us_hts_commodities": 4,
@@ -10,6 +10,10 @@
     "sanctions_aliases": 5,
     "uk_companies": 4,
     "validation_rule_packs": 2,
-    "gpdo_statutory_rules": 3
+    "gpdo_statutory_rules": 3,
+    "cbam_cn_rules": 11,
+    "aml_country_risk": 60,
+    "export_control_entries": 35,
+    "export_control_cn_correlations": 27
   }
 }

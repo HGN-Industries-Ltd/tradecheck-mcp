@@ -30,6 +30,9 @@ PACK_SKILL_MAP: dict[str, str] = {
     "sanctions": "sanctions_drift_repair.md",
     "validate": "snapshot_schema_repair.md",
     "planning": "snapshot_schema_repair.md",
+    "cbam": "cbam.md",
+    "aml": "aml.md",
+    "export_control": "export_control.md",
     "snapshot_schema": "snapshot_schema_repair.md",
 }
 

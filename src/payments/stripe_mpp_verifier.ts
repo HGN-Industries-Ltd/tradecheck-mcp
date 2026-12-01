@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { Mppx, stripe as mppxStripe } from "mppx/server";
+import { Mppx, Store, stripe as mppxStripe } from "mppx/server";
 import { prefersHtmlResponse } from "../server/http_server.js";
 import {
   STRIPE_MPP_MIN_AMOUNT_USD,
@@ -15,6 +15,7 @@ export interface StripeMppChallengeResult {
 export interface StripeMppVerificationResult {
   readonly outcome: VerificationOutcome;
   readonly paymentReceiptHeader?: string;
+  readonly settledAmountUsd?: number;
 }
 
 export type MppxChargeOutcome =
@@ -35,9 +36,12 @@ export interface StripeMppVerifierOptions {
   readonly browserCheckoutUrl: string;
   readonly stripeClient?: Stripe;
   readonly chargeFactory?: MppxChargeFactory;
+  readonly tempoDepositAddress?: string;
+  readonly mppxStore?: Store.AtomicStore;
 }
 
 export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
+export const STRIPE_TEMPO_MIN_AMOUNT_USD = 0.01;
 export { STRIPE_MPP_MIN_AMOUNT_USD };
 
 export function effectiveStripeMppAmountUsd(amountUsd: number): number {
@@ -51,36 +55,77 @@ export function createZeroRetryStripeClient(secretKey: string): Stripe {
   });
 }
 
-function extractReceiptSettlementId(receiptHeader: string): string {
+function parseReceiptMetadata(receiptHeader: string): {
+  readonly settlementId: string;
+  readonly method?: string;
+} {
   try {
     const decoded = JSON.parse(Buffer.from(receiptHeader, "base64url").toString("utf8")) as Record<
       string,
       unknown
     >;
+    const method = typeof decoded["method"] === "string" ? decoded["method"] : undefined;
     if (typeof decoded["reference"] === "string" && decoded["reference"].length > 0) {
-      return decoded["reference"];
+      return { settlementId: decoded["reference"], ...(method ? { method } : {}) };
     }
     if (typeof decoded["id"] === "string" && decoded["id"].length > 0) {
-      return decoded["id"];
+      return { settlementId: decoded["id"], ...(method ? { method } : {}) };
+    }
+    if (method) {
+      return { settlementId: `mpp_${receiptHeader.slice(0, 32)}`, method };
     }
   } catch {
     // Non-base64url custom receipt string falls through to deterministic reference extraction.
   }
-  return `mpp_${receiptHeader.slice(0, 32)}`;
+  return { settlementId: `mpp_${receiptHeader.slice(0, 32)}` };
 }
 
 export class StripeMppVerifier {
   readonly maxNetworkRetries = 0;
   private readonly profileId: string;
   private readonly browserCheckoutUrl: string;
-  private readonly chargeFactory: MppxChargeFactory;
+  private readonly tempoDepositAddress: string | undefined;
+  private readonly buildMppxHandler: (params: {
+    readonly amountUsd: number;
+    readonly toolName: string;
+  }) => (request: Request) => Promise<MppxChargeOutcome>;
 
   constructor(options: StripeMppVerifierOptions) {
     this.profileId = options.profileId;
     this.browserCheckoutUrl = options.browserCheckoutUrl;
+    this.tempoDepositAddress = options.tempoDepositAddress;
 
     if (options.chargeFactory) {
-      this.chargeFactory = options.chargeFactory;
+      const injectedFactory = options.chargeFactory;
+      this.buildMppxHandler = ({ amountUsd, toolName }) =>
+        injectedFactory({
+          amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
+          currency: "usd",
+          decimals: 2,
+          description: `PaidMCP ${toolName}`,
+        });
+    } else if (options.tempoDepositAddress) {
+      const client = options.stripeClient ?? createZeroRetryStripeClient(options.secretKey);
+      const machinePayments = mppxStripe.create({
+        client,
+        networkId: options.profileId,
+        livemode: !options.secretKey.includes("_test_"),
+        depositAddresses: { tempo: options.tempoDepositAddress },
+        store: options.mppxStore ?? Store.memory(),
+      });
+      const mppx = Mppx.create({
+        methods: machinePayments.defaultMethods(),
+        secretKey: options.mppSecretKey,
+      });
+      this.buildMppxHandler = ({ amountUsd, toolName }) => {
+        const description = `PaidMCP ${toolName}`;
+        const tempoAmount = Math.max(amountUsd, STRIPE_TEMPO_MIN_AMOUNT_USD).toFixed(2);
+        const cardAmount = effectiveStripeMppAmountUsd(amountUsd).toFixed(2);
+        return mppx.compose(
+          ["tempo/charge", { amount: tempoAmount, description }],
+          ["stripe/charge", { amount: cardAmount, description }]
+        ) as (request: Request) => Promise<MppxChargeOutcome>;
+      };
     } else {
       const client = options.stripeClient ?? createZeroRetryStripeClient(options.secretKey);
       const sptMethod = mppxStripe.spt({
@@ -92,8 +137,13 @@ export class StripeMppVerifier {
         methods: [sptMethod],
         secretKey: options.mppSecretKey,
       });
-      this.chargeFactory = (params) =>
-        mppx.charge(params) as (request: Request) => Promise<MppxChargeOutcome>;
+      this.buildMppxHandler = ({ amountUsd, toolName }) =>
+        mppx.charge({
+          amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
+          currency: "usd",
+          decimals: 2,
+          description: `PaidMCP ${toolName}`,
+        }) as (request: Request) => Promise<MppxChargeOutcome>;
     }
   }
 
@@ -116,11 +166,9 @@ export class StripeMppVerifier {
     readonly requestUrl: string;
   }): Promise<StripeMppChallengeResult> {
     const effectiveAmountUsd = effectiveStripeMppAmountUsd(params.amountUsd);
-    const handler = this.chargeFactory({
-      amount: effectiveAmountUsd.toFixed(2),
-      currency: "usd",
-      decimals: 2,
-      description: `PaidMCP ${params.toolName}`,
+    const handler = this.buildMppxHandler({
+      amountUsd: params.amountUsd,
+      toolName: params.toolName,
     });
 
     const outcome = await handler(new Request(params.requestUrl, { method: "POST" }));
@@ -139,6 +187,13 @@ export class StripeMppVerifier {
         amountUsd: effectiveAmountUsd,
         profileId: this.profileId,
         browserCheckoutUrl: this.getBrowserCheckoutRedirectUrl(params.toolName),
+        ...(this.tempoDepositAddress
+          ? {
+              tempoEnabled: true,
+              tempoAmountUsd: params.amountUsd,
+              tempoDepositAddress: this.tempoDepositAddress,
+            }
+          : {}),
       },
     };
   }
@@ -167,12 +222,9 @@ export class StripeMppVerifier {
       };
     }
 
-    const effectiveAmountUsd = effectiveStripeMppAmountUsd(params.amountUsd);
-    const handler = this.chargeFactory({
-      amount: effectiveAmountUsd.toFixed(2),
-      currency: "usd",
-      decimals: 2,
-      description: `PaidMCP ${params.toolName}`,
+    const handler = this.buildMppxHandler({
+      amountUsd: params.amountUsd,
+      toolName: params.toolName,
     });
 
     const outcome = await handler(
@@ -202,13 +254,20 @@ export class StripeMppVerifier {
       throw new Error("Stripe MPP verified payment without emitting Payment-Receipt header.");
     }
 
+    const receiptMeta = parseReceiptMetadata(paymentReceiptHeader);
+    const settledAmountUsd =
+      receiptMeta.method === "tempo"
+        ? params.amountUsd
+        : effectiveStripeMppAmountUsd(params.amountUsd);
+
     return {
       outcome: {
         ok: true,
         rail: "stripe_mpp",
-        settlementId: extractReceiptSettlementId(paymentReceiptHeader),
+        settlementId: receiptMeta.settlementId,
       },
       paymentReceiptHeader,
+      settledAmountUsd,
     };
   }
 }

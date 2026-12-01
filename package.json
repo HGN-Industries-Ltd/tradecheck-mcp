@@ -1,6 +1,6 @@
 {
   "name": "paid-mcp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -13,18 +13,24 @@
     "snapshot:build-fixture": "python supervisor/snapshot_builder.py --mode fixture --output data/paidmcp_test_fixture.sqlite --manifest data/paidmcp_test_fixture.manifest.json"
   },
   "dependencies": {
+    "@google-cloud/firestore": "^9.4.1",
     "@google-cloud/storage": "^9.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "mppx": "^0.22.1",
+    "nodemailer": "^10.6.2",
     "stripe": "^23.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/nodemailer": "^8.0.2",
     "@vitest/coverage-v8": "^2.1.9",
     "typescript": "^5.6.3",
     "vitest": "^2.1.4"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   }
 }

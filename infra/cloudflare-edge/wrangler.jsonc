@@ -1,0 +1,25 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "paidmcp-edge-proxy",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "ORIGIN_URL": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app"
+  },
+  "routes": [
+    {
+      "pattern": "mcp.hgn.industries",
+      "custom_domain": true
+    }
+  ]
+}

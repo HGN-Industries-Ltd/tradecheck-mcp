@@ -2,16 +2,16 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.HGN-ind/paid-mcp",
   "title": "PaidMCP — UK & Global Compliance Engine",
-  "description": "Deterministic UK/US tariff, OpenAPI/NHS FHIR, FCDO/OFAC sanctions & GPDO planning tools (x402/MPP)",
-  "websiteUrl": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/",
+  "description": "Zero-LLM UK/global tariff, CBAM, AML, export control, sanctions, FHIR & GPDO tools (x402/MPP)",
+  "websiteUrl": "https://mcp.hgn.industries/",
   "icons": [
     {
-      "src": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/icon.png",
+      "src": "https://mcp.hgn.industries/icon.png",
       "mimeType": "image/png",
       "sizes": ["256x256"]
     },
     {
-      "src": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/icon.svg",
+      "src": "https://mcp.hgn.industries/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": ["any"]
     }
@@ -20,11 +20,11 @@
     "url": "https://github.com/HGN-ind/PaidMCP",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.2.0",
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/mcp"
+      "url": "https://mcp.hgn.industries/mcp"
     }
   ]
 }

@@ -3,19 +3,25 @@
 > 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.
 
 ## Service Summary
-- **Architecture:** Modular Multi-Pack Engine (`tariff`, `validate`, `sanctions`, `planning`) served from `europe-west2` (London) or per-pack subdomains.
+- **Canonical Domain:** `https://mcp.hgn.industries` (Cloudflare Edge -> Cloud Run `europe-west2`, London)
+- **Architecture:** Modular Multi-Pack Engine (`tariff`, `validate`, `sanctions`, `planning`, `cbam`, `aml`, `export_control` — **20 deterministic tools across 7 packs**).
 - **Execution Guarantee:** Zero live LLM calls in Plane 1. Every tool runs deterministic statutory math, JSON Schema / FHIR validation, or indexed local SQLite lookups.
 - **Pricing Tiers:**
-  - Single-call tools: $0.03/call (`tariff_lookup`, `validate_openapi_31`, `sanctions_screen_entity`, `gpdo_class_a_rear_extension`) and $0.06–$0.07/call (`validate_fhir_ukcore`, `gpdo_outbuilding_and_loft_check`, `freight_landed_cost`, `uk_entity_compliance_check`).
-  - Bulk card-native tools: $0.75/call (`tariff_lookup_batch` up to 25 codes; `sanctions_screen_batch` up to 25 entities) and $1.00/call (`freight_landed_cost_batch` up to 20 shipments) — $0.03–$0.05/item economics above Stripe's $0.50 card floor.
-  - Subscription tier: $29/mo (1,500 calls/mo) via Stripe Checkout / MCP Marketplace.
+  - Single-call tools: $0.03–$0.07/call across tariffs, CBAM, AML country/corridor risk, UK/EU dual-use export controls, FCDO/OFAC sanctions, OpenAPI 3.1 / NHS FHIR UK Core validation, and England GPDO planning.
+  - Bulk card-native tools: $0.75/call (up to 25 items: `tariff_lookup_batch`, `sanctions_screen_batch`, `cbam_batch_check`, `aml_country_risk_batch`, `export_control_batch_screen`) and $1.00/call (`freight_landed_cost_batch` up to 20 shipments) — $0.03–$0.05/item economics above Stripe's $0.50 card floor.
+  - Auto-provisioned Bearer API Keys (`Authorization: Bearer pmcp_live_...`, 1 call/single tool, 10 calls/bulk tool):
+    - **$10 Credit Pack (250 calls, one-time):** `https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801`
+    - **$29/mo Pro Subscription (1,500 calls/mo):** `https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800`
 - **Payment Protocols:**
   - `x402` (HTTP 402 USDC micropayments on Base via Coinbase CDP facilitator)
-  - `Stripe MPP` (HTTP 402 Shared Payment Token + `Accept: text/html` browser Checkout redirect; $0.50 USD card minimum)
-  - `MCP Marketplace` (`x-mcp-license-key` licensing, 85% rev share)
+  - `Stripe MPP` (HTTP 402 Shared Payment Token + `Accept: text/html` browser Checkout redirect; $0.50 USD card floor; Tempo `$0.01+` stablecoin ready)
+  - `Bearer API Key` (`Authorization: Bearer pmcp_live_...` auto-provisioned via Stripe Checkout + Firestore + welcome email)
+  - `MCP Marketplace` (`x-mcp-license-key` licensing)
 
 ## Endpoints
 - `GET /` — Human-readable service overview, tool catalog & MCP client quickstart
 - `GET /health` — Unauthenticated liveness & snapshot SHA-256 checksum
 - `POST /mcp` — Streamable HTTP MCP transport (`initialize`, `ping`, `tools/list` free; `tools/call` gated via HTTP 402)
 - `GET /llms.txt` — Dynamic machine-readable discovery manifest rendered from active packs & payment rail metadata
+- `GET /checkout/success?session_id=...` — One-time strict-CSP API key reveal page after Stripe Checkout
+- `POST /webhooks/stripe` — HMAC-verified Stripe webhook provisioning, renewal, and revocation endpoint

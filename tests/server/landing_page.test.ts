@@ -7,6 +7,7 @@ import {
   LANDING_PAGE_CSS,
   renderLandingPage,
 } from "../../src/server/landing_page.js";
+import { renderLlmsTxt } from "../../src/server/llms_txt.js";
 import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
 import { DeterministicToolRegistry } from "../../src/tools/registry.js";
 
@@ -105,6 +106,53 @@ describe("renderLandingPage", () => {
       const first = renderLandingPage(config, registry, store.getMetadata());
       const second = renderLandingPage(config, registry, store.getMetadata());
       expect(second).toBe(first);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("advertises Bearer API key rail, $29/mo Pro + $10 Credit Pack CTAs, and Stripe Tempo $0.01+ note on landing page and /llms.txt without leaking secrets", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      GCP_REGION: "europe-west2",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      STRIPE_SECRET_KEY: "sk_live_NEVER_LEAK_SECRET",
+      STRIPE_PROFILE_ID: "prof_live_999",
+      MPP_SECRET_KEY: "mpp_NEVER_LEAK_SECRET_1234567890",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_29_mo",
+      STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack_10",
+      STRIPE_TEMPO_DEPOSIT_ADDRESS: "0x4444444444444444444444444444444444444444",
+      STRIPE_WEBHOOK_SECRET: "whsec_NEVER_LEAK_WEBHOOK",
+      API_KEY_STORE_MODE: "memory",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_USERNAME: "mailer@example.com",
+      SMTP_PASSWORD: "smtp_NEVER_LEAK_PASSWORD",
+      DEAD_LETTER_FROM_EMAIL: "noreply@paidmcp.dev",
+    });
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const registry = composeRegistry(config.ACTIVE_PACKS, store);
+      const html = renderLandingPage(config, registry, store.getMetadata());
+      const llms = renderLlmsTxt(config, registry, store.getMetadata());
+
+      for (const output of [html, llms]) {
+        expect(output).toContain("Authorization: Bearer pmcp_live_");
+        expect(output).toContain("https://buy.stripe.com/pro_29_mo");
+        expect(output).toContain("https://buy.stripe.com/credit_pack_10");
+        expect(output).toContain("$29/mo");
+        expect(output).toContain("1,500");
+        expect(output).toContain("$10");
+        expect(output).toContain("250");
+        expect(output).toContain("Tempo");
+        expect(output).toContain("$0.01");
+        expect(output).toContain("0x4444444444444444444444444444444444444444");
+        expect(output).not.toContain("sk_live_NEVER_LEAK_SECRET");
+        expect(output).not.toContain("mpp_NEVER_LEAK_SECRET_1234567890");
+        expect(output).not.toContain("whsec_NEVER_LEAK_WEBHOOK");
+        expect(output).not.toContain("smtp_NEVER_LEAK_PASSWORD");
+      }
     } finally {
       store.close();
     }

@@ -5,11 +5,20 @@ const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
 const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
 
 describe("composeRegistry", () => {
-  it("registers all 11 deterministic tools (8 single + 3 bulk) when all 4 packs are active", () => {
+  it("registers all 20 deterministic tools (14 single + 6 bulk) when all 7 packs are active", () => {
     const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
     try {
       const registry = composeRegistry(ALL_PACK_IDS, store);
       expect(registry.listNames()).toEqual([
+        "aml_corridor_screen",
+        "aml_country_risk",
+        "aml_country_risk_batch",
+        "cbam_batch_check",
+        "cbam_emissions_estimate",
+        "cbam_scope_check",
+        "export_control_batch_screen",
+        "export_control_lookup",
+        "export_control_screen",
         "freight_landed_cost",
         "freight_landed_cost_batch",
         "gpdo_class_a_rear_extension",
@@ -22,7 +31,7 @@ describe("composeRegistry", () => {
         "validate_fhir_ukcore",
         "validate_openapi_31",
       ]);
-      expect(registry.listTools()).toHaveLength(11);
+      expect(registry.listTools()).toHaveLength(20);
     } finally {
       store.close();
     }

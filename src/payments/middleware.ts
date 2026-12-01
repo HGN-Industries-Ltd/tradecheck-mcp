@@ -1,6 +1,8 @@
 import type { IncomingMessage } from "node:http";
+import type { Store } from "mppx/server";
 import type { AppConfig } from "../config.js";
 import type { PaymentGateContext, PaymentGateHandler, PaymentGateResult } from "../server/http_server.js";
+import { toolCallCreditCost, type ApiKeyStore } from "./api_key_store.js";
 import type { AppendOnlySettlementLedger } from "./ledger.js";
 import {
   MarketplaceLicenseVerifier,
@@ -21,6 +23,8 @@ export interface HybridPaymentGateDeps {
   readonly x402Verifier?: X402FacilitatorVerifier;
   readonly stripeMppVerifier?: StripeMppVerifier;
   readonly marketplaceVerifier?: MarketplaceLicenseVerifier;
+  readonly apiKeyStore?: ApiKeyStore;
+  readonly mppxStore?: Store.AtomicStore;
 }
 
 function readHeader(req: IncomingMessage, name: string): string | undefined {
@@ -35,7 +39,7 @@ function readHeader(req: IncomingMessage, name: string): string | undefined {
 }
 
 export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGateHandler {
-  const { config, ledger } = deps;
+  const { config, ledger, apiKeyStore } = deps;
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
 
   const x402Verifier =
@@ -55,6 +59,10 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           profileId: config.STRIPE_PROFILE_ID,
           mppSecretKey: config.MPP_SECRET_KEY,
           browserCheckoutUrl: config.STRIPE_CHECKOUT_URL,
+          ...(config.STRIPE_TEMPO_DEPOSIT_ADDRESS
+            ? { tempoDepositAddress: config.STRIPE_TEMPO_DEPOSIT_ADDRESS }
+            : {}),
+          ...(deps.mppxStore ? { mppxStore: deps.mppxStore } : {}),
         })
       : undefined);
 
@@ -105,6 +113,19 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
 
     if (marketplaceVerifier) {
       challenges.push(buildMarketplaceChallengeDescriptor(context.priceUsd));
+    }
+
+    if (apiKeyStore) {
+      challenges.push({
+        rail: "bearer_api_key",
+        headerName: "authorization",
+        scheme: "Bearer",
+        callCost: toolCallCreditCost(context.priceUsd),
+        ...(config.STRIPE_CHECKOUT_URL ? { proCheckoutUrl: config.STRIPE_CHECKOUT_URL } : {}),
+        ...(config.STRIPE_CREDIT_PACK_URL
+          ? { creditPackUrl: config.STRIPE_CREDIT_PACK_URL }
+          : {}),
+      });
     }
 
     return {
@@ -174,6 +195,43 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
       return { action: "allow", responseHeaders };
     }
 
+    if (authHeader !== undefined && /^bearer(?:\s|$)/i.test(authHeader.trim())) {
+      if (!apiKeyStore) {
+        return buildChallengeResponse(context, {
+          rail: "bearer_api_key",
+          reason: "Bearer API key rail is not enabled on this server.",
+        });
+      }
+      const rawKey = authHeader.trim().slice("bearer".length).trim();
+      const consumed = await apiKeyStore.consumeKeyCall({
+        rawKey,
+        toolName: context.toolName,
+        costCalls: toolCallCreditCost(context.priceUsd),
+      });
+      if (!consumed.ok) {
+        return buildChallengeResponse(context, {
+          rail: "bearer_api_key",
+          reason: consumed.reason,
+        });
+      }
+      await ledger.record({
+        rail: "bearer_api_key",
+        settlementId: consumed.settlementId,
+        packId: context.packId,
+        toolName: context.toolName,
+        amountUsd: context.priceUsd,
+        snapshotSha256: context.snapshotSha256,
+        requestSha256: context.requestSha256,
+      });
+      return {
+        action: "allow",
+        responseHeaders: {
+          "X-MCP-Settlement-Id": consumed.settlementId,
+          "X-PaidMCP-Calls-Remaining": String(consumed.callsRemaining),
+        },
+      };
+    }
+
     if (authHeader !== undefined && authHeader.trim().toLowerCase().startsWith("payment ")) {
       if (!stripeMppVerifier) {
         return buildChallengeResponse(context, {
@@ -198,7 +256,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         settlementId: verified.outcome.settlementId,
         packId: context.packId,
         toolName: context.toolName,
-        amountUsd: effectiveStripeMppAmountUsd(context.priceUsd),
+        amountUsd: verified.settledAmountUsd ?? effectiveStripeMppAmountUsd(context.priceUsd),
         snapshotSha256: context.snapshotSha256,
         requestSha256: context.requestSha256,
       });

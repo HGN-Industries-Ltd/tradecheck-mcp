@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
 import { AppendOnlySettlementLedger } from "../../src/payments/ledger.js";
+import { InMemoryApiKeyStore } from "../../src/payments/api_key_store.js";
 import { MarketplaceLicenseVerifier } from "../../src/payments/marketplace_verifier.js";
 import { createHybridPaymentGate } from "../../src/payments/middleware.js";
 import {
@@ -333,6 +334,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     for (const headers of [
       { "PAYMENT-SIGNATURE": "abc" },
       { Authorization: "Payment spt_123" },
+      { Authorization: "Bearer pmcp_live_disabled_rail_test_123456" },
       { "x-mcp-license-key": "mcp_live_license_key_1234567890" },
     ]) {
       const res = await fetch(`${baseUrl}/mcp`, {
@@ -465,5 +467,223 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(marketplaceFetch).toHaveBeenCalledTimes(1);
     expect(upstreamSignalAborted).toBe(true);
+  });
+
+  it("supports Bearer API key rail (1 call single / 10 calls bulk), keeps Payment scheme distinct, and wires Stripe Tempo MPP", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-bearer-tempo-"));
+    const ledgerPath = join(dir, "ledger.jsonl");
+    const tempoAddress = "0x3333333333333333333333333333333333333333";
+
+    const config = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      STRIPE_SECRET_KEY: "sk_test_123",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_monthly",
+      STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack",
+      STRIPE_TEMPO_DEPOSIT_ADDRESS: tempoAddress,
+      API_KEY_STORE_MODE: "memory",
+      LEDGER_LOCAL_PATH: ledgerPath,
+    });
+
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const ledger = new AppendOnlySettlementLedger({ localPath: ledgerPath });
+    const apiKeyStore = new InMemoryApiKeyStore();
+
+    const provisioned = await apiKeyStore.provisionFromCheckout({
+      eventId: "evt_mw_1",
+      sessionId: "cs_test_mw_001",
+      tier: "credit_pack",
+      callsToGrant: 15,
+    });
+    if (provisioned.status !== "provisioned") {
+      throw new Error("Expected provisioned");
+    }
+
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      apiKeyStore,
+    });
+    const server = createPaidMcpHttpServer({
+      config,
+      registry,
+      snapshotStore,
+      paymentGate,
+      apiKeyStore,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    // Unpaid 402 advertises BOTH Stripe Tempo+SPT and bearer_api_key with Pro + Credit Pack URLs
+    const unpaid = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: toolCallPayload,
+    });
+    expect(unpaid.status).toBe(402);
+    const wwwAuth = unpaid.headers.get("www-authenticate") ?? "";
+    expect(wwwAuth).toContain('method="tempo"');
+    expect(wwwAuth).toContain('method="stripe"');
+    const unpaidBody = (await unpaid.json()) as {
+      challenges: Array<Record<string, unknown>>;
+    };
+    const bearerChallenge = unpaidBody.challenges.find((c) => c["rail"] === "bearer_api_key");
+    expect(bearerChallenge).toEqual({
+      rail: "bearer_api_key",
+      headerName: "authorization",
+      scheme: "Bearer",
+      callCost: 1,
+      proCheckoutUrl: "https://buy.stripe.com/pro_monthly",
+      creditPackUrl: "https://buy.stripe.com/credit_pack",
+    });
+    const stripeChallenge = unpaidBody.challenges.find((c) => c["rail"] === "stripe_mpp");
+    expect(stripeChallenge?.["tempoEnabled"]).toBe(true);
+    expect(stripeChallenge?.["tempoAmountUsd"]).toBe(0.03);
+    expect(stripeChallenge?.["tempoDepositAddress"]).toBe(tempoAddress);
+
+    // Invalid Bearer key rejected with 402 bearer_api_key
+    const badBearer = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pmcp_live_invalid_nonexistent_key_123456",
+      },
+      body: toolCallPayload,
+    });
+    expect(badBearer.status).toBe(402);
+    const badBearerJson = (await badBearer.json()) as { rail: string; error: string };
+    expect(badBearerJson.error).toBe("payment_verification_failed");
+    expect(badBearerJson.rail).toBe("bearer_api_key");
+
+    // Valid Bearer key on single tool deducts 1 call (15 -> 14)
+    const singleOk = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: toolCallPayload,
+    });
+    expect(singleOk.status).toBe(200);
+    expect(singleOk.headers.get("x-paidmcp-calls-remaining")).toBe("14");
+    expect(singleOk.headers.get("x-mcp-settlement-id")).toMatch(/^ak_/);
+
+    // Valid Bearer key on bulk tool deducts 10 calls (14 -> 4)
+    const bulkOk = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "tariff_lookup_batch",
+          arguments: { items: [{ jurisdiction: "GB", code: "3209100000" }] },
+        },
+      }),
+    });
+    expect(bulkOk.status).toBe(200);
+    expect(bulkOk.headers.get("x-paidmcp-calls-remaining")).toBe("4");
+
+    // Insufficient balance for another bulk call (needs 10, has 4) -> 402
+    const bulkInsufficient = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "tariff_lookup_batch",
+          arguments: { items: [{ jurisdiction: "GB", code: "3209100000" }] },
+        },
+      }),
+    });
+    expect(bulkInsufficient.status).toBe(402);
+
+    const ledgerLines = readFileSync(ledgerPath, "utf8").trim().split("\n");
+    expect(ledgerLines).toHaveLength(2);
+    const parsedLedger = ledgerLines.map(
+      (line) => JSON.parse(line) as { rail: string; amountUsd: number }
+    );
+    expect(parsedLedger).toEqual([
+      { rail: "bearer_api_key", amountUsd: 0.03 },
+      { rail: "bearer_api_key", amountUsd: 0.75 },
+    ].map((partial) => expect.objectContaining(partial)));
+
+    // Tempo receipt settles at exact $0.03 in ledger (not $0.50 card floor)
+    const tempoLedgerPath = join(dir, "tempo_ledger.jsonl");
+    const tempoLedger = new AppendOnlySettlementLedger({ localPath: tempoLedgerPath });
+    const tempoReceipt = Buffer.from(
+      JSON.stringify({ method: "tempo", status: "success", reference: "0xtempo_settled_001" })
+    ).toString("base64url");
+    const tempoVerifier = new StripeMppVerifier({
+      secretKey: config.STRIPE_SECRET_KEY!,
+      profileId: config.STRIPE_PROFILE_ID!,
+      mppSecretKey: config.MPP_SECRET_KEY!,
+      browserCheckoutUrl: config.STRIPE_CHECKOUT_URL!,
+      tempoDepositAddress: tempoAddress,
+      chargeFactory: () => async () => ({
+        status: 200 as const,
+        withReceipt: (res: Response) => {
+          const headers = new Headers(res.headers);
+          headers.set("Payment-Receipt", tempoReceipt);
+          return new Response(res.body, { status: res.status, headers });
+        },
+      }),
+    });
+    const tempoGate = createHybridPaymentGate({
+      config,
+      ledger: tempoLedger,
+      stripeMppVerifier: tempoVerifier,
+    });
+    const tempoServer = createPaidMcpHttpServer({
+      config,
+      registry,
+      snapshotStore,
+      paymentGate: tempoGate,
+    });
+    await new Promise<void>((resolve) => tempoServer.listen(0, "127.0.0.1", resolve));
+    const tempoPort = (tempoServer.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        tempoServer.close((err) => (err ? reject(err) : resolve()))
+      );
+    });
+    const tempoPaidRes = await fetch(`http://127.0.0.1:${tempoPort}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Payment tempo_credential_token",
+      },
+      body: toolCallPayload,
+    });
+    expect(tempoPaidRes.status).toBe(200);
+    expect(tempoPaidRes.headers.get("x-mcp-settlement-id")).toBe("0xtempo_settled_001");
+    const tempoEntry = JSON.parse(readFileSync(tempoLedgerPath, "utf8").trim()) as {
+      rail: string;
+      amountUsd: number;
+    };
+    expect(tempoEntry.rail).toBe("stripe_mpp");
+    expect(tempoEntry.amountUsd).toBe(0.03);
   });
 });
