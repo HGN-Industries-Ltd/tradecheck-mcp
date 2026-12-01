@@ -15,7 +15,10 @@ import {
   jaroWinklerSimilarity,
   levenshteinSimilarity,
   normalizeEntityText,
+  prepareCandidate,
+  prepareQuery,
   scoreEntityName,
+  scorePreparedEntityName,
   sortNormalizedTokens,
 } from "../../src/packs/sanctions/matcher.js";
 import { registerSanctionsPack } from "../../src/packs/sanctions/index.js";
@@ -486,5 +489,55 @@ describe("Pack 3 (sanctions): UK FCDO, US OFAC SDN & UK Companies House cross-ch
     expect(() => SanctionsScreenBatchInputSchema.parse({ entities: [] })).toThrow();
     const tooMany = Array.from({ length: 26 }, (_, i) => `Entity Number ${i}`);
     expect(() => SanctionsScreenBatchInputSchema.parse({ entities: tooMany })).toThrow();
+  });
+
+  it("scorePreparedEntityName matches unpruned scoreEntityName identically above threshold with zero false negatives", () => {
+    const queries = [
+      "Sberbank of Russia",
+      "PAO Sberbank",
+      "Sberbnk of Rusia",
+      "Kim Chol Sam",
+      "Sam Kim Chol",
+      "MV Lana",
+      "Banco Nacional de Cuba",
+      "Banko Nacionl de Kuba",
+      "a b",
+      "1234567890",
+      "completely unrelated trading ltd",
+    ].map(normalizeEntityText);
+
+    const candidates = [
+      "Sberbank of Russia",
+      "Sberbank PAO",
+      "Sberbank Rossii",
+      "Kim Chol Sam",
+      "Kim Chol Son",
+      "MV Lana",
+      "MV Lena",
+      "Banco Nacional de Cuba",
+      "National Bank of Cuba",
+      "a b",
+      "b a",
+      "1234567890",
+      "1234567899",
+      "Tesco PLC",
+      "x",
+      "very long unrelated sanctioned shipping enterprise limited liability company",
+    ].map((raw) => prepareCandidate(normalizeEntityText(raw)));
+
+    for (const minScore of [0.7, 0.85, 0.95]) {
+      for (const q of queries) {
+        const preparedQuery = prepareQuery(q);
+        for (const cand of candidates) {
+          const expected = scoreEntityName(q, cand.normalized);
+          const actual = scorePreparedEntityName(preparedQuery, cand, minScore);
+          if (expected.score >= minScore) {
+            expect(actual).toEqual(expected);
+          } else {
+            expect(actual.score).toBeLessThan(minScore);
+          }
+        }
+      }
+    }
   });
 });

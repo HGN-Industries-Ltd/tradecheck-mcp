@@ -3,7 +3,14 @@ import type {
   SanctionsEntryRecord,
   UkCompanyRecord,
 } from "../../storage/snapshot_store.js";
-import { normalizeEntityText, scoreEntityName, sortNormalizedTokens } from "./matcher.js";
+import {
+  normalizeEntityText,
+  prepareCandidate,
+  prepareQuery,
+  scorePreparedEntityName,
+  type PreparedCandidate,
+  type PreparedQuery,
+} from "./matcher.js";
 import type {
   SanctionsMatch,
   SanctionsMatchBasis,
@@ -30,6 +37,34 @@ interface CandidateEvaluation {
   readonly matchBasis: SanctionsMatchBasis;
 }
 
+interface PreparedSanctionsAlias {
+  readonly aliasName: string;
+  readonly prepared: PreparedCandidate;
+}
+
+interface PreparedSanctionsEntry {
+  readonly primary: PreparedCandidate;
+  readonly aliases: readonly PreparedSanctionsAlias[];
+}
+
+const preparedEntryCache = new WeakMap<SanctionsEntryRecord, PreparedSanctionsEntry>();
+
+function getPreparedEntry(entry: SanctionsEntryRecord): PreparedSanctionsEntry {
+  const cached = preparedEntryCache.get(entry);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const prepared: PreparedSanctionsEntry = {
+    primary: prepareCandidate(entry.normalizedName),
+    aliases: entry.aliases.map((alias) => ({
+      aliasName: alias.aliasName,
+      prepared: prepareCandidate(alias.normalizedAlias),
+    })),
+  };
+  preparedEntryCache.set(entry, prepared);
+  return prepared;
+}
+
 function basisPriority(basis: SanctionsMatchBasis): number {
   switch (basis) {
     case "EXACT":
@@ -42,19 +77,25 @@ function basisPriority(basis: SanctionsMatchBasis): number {
 }
 
 function evaluateEntryAgainstQuery(
-  normalizedQuery: string,
-  sortedQuery: string,
-  entry: SanctionsEntryRecord
+  preparedQuery: PreparedQuery,
+  entry: SanctionsEntryRecord,
+  minMatchScore: number
 ): CandidateEvaluation {
-  const primaryResult = scoreEntityName(normalizedQuery, entry.normalizedName, sortedQuery);
+  const prepared = getPreparedEntry(entry);
+  const primaryResult = scorePreparedEntityName(preparedQuery, prepared.primary, minMatchScore);
   let best: CandidateEvaluation = {
     matchedText: entry.primaryName,
     score: primaryResult.score,
     matchBasis: primaryResult.exact ? "EXACT" : "FUZZY_JARO_WINKLER",
   };
 
-  for (const alias of entry.aliases) {
-    const aliasResult = scoreEntityName(normalizedQuery, alias.normalizedAlias, sortedQuery);
+  if (best.matchBasis === "EXACT") {
+    return best;
+  }
+
+  for (const alias of prepared.aliases) {
+    const aliasThreshold = best.score > minMatchScore ? best.score : minMatchScore;
+    const aliasResult = scorePreparedEntityName(preparedQuery, alias.prepared, aliasThreshold);
     const candidate: CandidateEvaluation = {
       matchedText: alias.aliasName,
       score: aliasResult.score,
@@ -67,6 +108,9 @@ function evaluateEntryAgainstQuery(
         basisPriority(candidate.matchBasis) > basisPriority(best.matchBasis))
     ) {
       best = candidate;
+      if (best.matchBasis === "ALIAS_EXACT") {
+        return best;
+      }
     }
   }
 
@@ -94,13 +138,13 @@ export function screenSanctionsEntity(
     };
   }
 
-  const sortedQuery = sortNormalizedTokens(normalizedQuery);
+  const preparedQuery = prepareQuery(normalizedQuery);
   const uniqueSources = Array.from(new Set(input.sources));
   const entries = store.listSanctionsEntries(uniqueSources, input.entityType);
   const matches: SanctionsMatch[] = [];
 
   for (const entry of entries) {
-    const best = evaluateEntryAgainstQuery(normalizedQuery, sortedQuery, entry);
+    const best = evaluateEntryAgainstQuery(preparedQuery, entry, input.minMatchScore);
     if (best.score >= input.minMatchScore) {
       matches.push({
         source: entry.source,
