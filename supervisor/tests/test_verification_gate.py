@@ -41,6 +41,7 @@ def test_assert_tests_immutable_allows_non_test_source_changes(tmp_path: Path) -
         ("R  tests/old.test.ts -> tests/moved.test.ts\n", ""),
         ("", "src/packs/tariff/custom.test.ts\n"),
         (" M supervisor/test_injected.py\n", ""),
+        (" M .github/workflows/ci.yml\n", ""),
     ],
 )
 def test_assert_tests_immutable_catches_any_test_file_modification(
@@ -296,3 +297,11 @@ def test_real_git_repo_baseline_sha_immutability_and_reset_clean(tmp_path: Path)
     assert get_git_head_sha(tmp_path) == baseline_sha
     assert not untracked_file.exists()
     assert test_file.read_text(encoding="utf-8") == "expect(1).toBe(1);\n"
+
+
+def test_default_command_runner_resolves_npm_executable_cross_platform(tmp_path: Path) -> None:
+    from supervisor.verification_gate import _default_command_runner
+
+    result = _default_command_runner(["npm", "--version"], tmp_path, None)
+    assert result.returncode == 0
+    assert result.stdout.strip() != ""

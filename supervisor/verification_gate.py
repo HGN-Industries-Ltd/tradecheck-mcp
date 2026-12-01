@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -114,8 +115,15 @@ def _default_command_runner(
     timeout_seconds: float = DEFAULT_SUBPROCESS_TIMEOUT_SECONDS,
     max_output_bytes: int = MAX_SUBPROCESS_OUTPUT_BYTES,
 ) -> subprocess.CompletedProcess[str]:
+    resolved_cmd = list(cmd)
+    if resolved_cmd:
+        search_path = env.get("PATH") if env is not None else os.environ.get("PATH")
+        executable = shutil.which(resolved_cmd[0], path=search_path)
+        if executable:
+            resolved_cmd[0] = executable
+
     proc = subprocess.Popen(
-        list(cmd),
+        resolved_cmd,
         cwd=cwd,
         env=dict(env) if env is not None else None,
         stdout=subprocess.PIPE,
@@ -214,6 +222,7 @@ def _is_protected_test_path(raw_path: str) -> bool:
     lowered = normalized.lower()
     if (
         lowered in _PROTECTED_EXACT_PATHS
+        or lowered.startswith(".github/")
         or lowered.startswith("tests/")
         or lowered.startswith("supervisor/tests/")
         or "/tests/" in lowered
