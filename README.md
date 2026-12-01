@@ -91,3 +91,12 @@ npm run typecheck
 npm test
 pytest supervisor/tests
 ```
+
+---
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [LICENSE](LICENSE) for full terms.
+
+- Calling the hosted PaidMCP HTTP `/mcp` API incurs **no** copyleft obligations on client agents or applications.
+- Self-hosting or distributing modified copies of the server source requires making source modifications available under AGPL-3.0.
