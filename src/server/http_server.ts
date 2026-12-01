@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AppConfig, PackId } from "../config.js";
 import type { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
+import { LANDING_PAGE_CSP, renderLandingPage } from "./landing_page.js";
 import { renderLlmsTxt } from "./llms_txt.js";
 import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
 import { applySecurityHeaders } from "./security_headers.js";
@@ -253,6 +254,21 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       return;
     }
     const method = (req.method ?? "GET").toUpperCase();
+
+    if (pathname === "/") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      applySecurityHeaders(res, { contentSecurityPolicy: LANDING_PAGE_CSP });
+      const html = renderLandingPage(config, registry, snapshotStore.getMetadata());
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
 
     if (pathname === "/health") {
       applySecurityHeaders(res, { noStore: true });

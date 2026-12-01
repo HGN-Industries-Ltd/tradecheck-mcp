@@ -89,12 +89,13 @@ gcloud projects add-iam-policy-binding $PROJECT_ID `
 ## 2. Build & Deploy Plane 1 (Zero-Token Deterministic MCP Server)
 
 ### 2.1 Build & Push Plane 1 Image Remotely via Cloud Build (Zero Local Docker)
+Pass `--ignore-file=.dockerignore` so Cloud Build includes the gitignored `data/paidmcp.sqlite` + `data/snapshot_manifest.json` seed files copied by `Dockerfile`:
 ```powershell
 $PLANE1_IMAGE = "${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/plane1:latest"
-gcloud builds submit --tag $PLANE1_IMAGE .
+gcloud builds submit --ignore-file=.dockerignore --tag $PLANE1_IMAGE .
 ```
 
-### 2.2 Deploy Unified Service (`ACTIVE_PACKS=all`, 8 Tools)
+### 2.2 Deploy Unified Service (`ACTIVE_PACKS=all`, 11 Tools)
 ```powershell
 gcloud run deploy paidmcp-api `
   --image=$PLANE1_IMAGE `
@@ -113,7 +114,7 @@ gcloud run deploy paidmcp-api `
 ```
 
 ### 2.3 Optional Per-Pack Subdomain Deployments (Same Container Image)
-Deploy specialized 2-tool MCP endpoints for tightest directory discovery ranking:
+Deploy specialized per-pack MCP endpoints (`tariff`, `validate`, `sanctions`, `planning`) for tightest directory discovery ranking:
 ```powershell
 foreach ($pack in @("tariff", "validate", "sanctions", "planning")) {
   gcloud run deploy "paidmcp-${pack}" `

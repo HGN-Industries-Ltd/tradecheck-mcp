@@ -1,7 +1,11 @@
 import Stripe from "stripe";
 import { Mppx, stripe as mppxStripe } from "mppx/server";
 import { prefersHtmlResponse } from "../server/http_server.js";
-import type { Http402Challenge, VerificationOutcome } from "./types.js";
+import {
+  STRIPE_MPP_MIN_AMOUNT_USD,
+  type Http402Challenge,
+  type VerificationOutcome,
+} from "./types.js";
 
 export interface StripeMppChallengeResult {
   readonly wwwAuthenticate: string;
@@ -34,7 +38,7 @@ export interface StripeMppVerifierOptions {
 }
 
 export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
-export const STRIPE_MPP_MIN_AMOUNT_USD = 0.5;
+export { STRIPE_MPP_MIN_AMOUNT_USD };
 
 export function effectiveStripeMppAmountUsd(amountUsd: number): number {
   return Math.max(amountUsd, STRIPE_MPP_MIN_AMOUNT_USD);

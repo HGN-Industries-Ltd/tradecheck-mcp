@@ -57,6 +57,7 @@ export function renderLlmsTxt(
     `- **Snapshot SHA-256:** ${snapshot.sqliteSha256}`,
     "",
     "## Endpoints",
+    `- \`GET ${baseUrl}/\` — Human-readable service overview, tool catalog & MCP client quickstart`,
     `- \`GET ${baseUrl}/health\` — Unauthenticated liveness & snapshot checksum metadata`,
     `- \`GET ${baseUrl}/llms.txt\` — Machine-readable discovery manifest (Stripe Directory & agent hosts)`,
     `- \`POST ${baseUrl}/mcp\` — Streamable HTTP MCP transport (\`initialize\`, \`ping\`, \`tools/list\` are free; \`tools/call\` is payment-gated via HTTP 402)`,
@@ -75,7 +76,7 @@ export function renderLlmsTxt(
       ? ` Browser requests (\`Accept: text/html\`) redirect to \`${config.STRIPE_CHECKOUT_URL}\`.`
       : "";
     rails.push(
-      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\` ($0.50 USD minimum per card charge; use x402 for $0.03-$0.07 micropayments). Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
+      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\` ($0.50 USD minimum per card charge; use bulk tools at $0.75-$1.00 or x402 for $0.03-$0.07 micropayments). Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {

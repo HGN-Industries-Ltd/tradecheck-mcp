@@ -90,6 +90,38 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(badMcpMethod.status).toBe(405);
   });
 
+  it("serves GET / and HEAD / HTML landing page with hash-pinned CSP and rejects POST /", async () => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    const home = await fetch(`${srv.baseUrl}/`);
+    expect(home.status).toBe(200);
+    expect(home.headers.get("content-type")).toContain("text/html");
+    expect(home.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(home.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(home.headers.get("x-frame-options")).toBe("DENY");
+    const csp = home.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("style-src 'sha256-");
+    expect(csp).not.toContain("unsafe-inline");
+    const html = await home.text();
+    expect(html).toContain("PaidMCP");
+    expect(html).toContain("tariff_lookup_batch");
+    expect(html).toContain("/llms.txt");
+
+    const headHome = await fetch(`${srv.baseUrl}/`, { method: "HEAD" });
+    expect(headHome.status).toBe(200);
+    expect(headHome.headers.get("content-type")).toContain("text/html");
+    expect(await headHome.text()).toBe("");
+
+    const postHome = await fetch(`${srv.baseUrl}/`, { method: "POST" });
+    expect(postHome.status).toBe(405);
+    expect(postHome.headers.get("allow")).toBe("GET, HEAD");
+    expect(postHome.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; frame-ancestors 'none'"
+    );
+  });
+
   it("redirects human browsers on GET /mcp with Accept: text/html to Stripe Checkout", async () => {
     const srv = await startTestServer();
     closers.push(srv.close);

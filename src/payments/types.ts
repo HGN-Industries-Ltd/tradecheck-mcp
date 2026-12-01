@@ -1,5 +1,7 @@
 export type PaymentRail = "x402" | "stripe_mpp" | "mcp_marketplace_key";
 
+export const STRIPE_MPP_MIN_AMOUNT_USD = 0.5;
+
 export type Http402Challenge =
   | {
       readonly rail: "x402";
