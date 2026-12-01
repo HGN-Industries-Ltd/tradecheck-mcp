@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -734,6 +735,15 @@ def test_gcs_publisher_rehashes_sqlite_and_passes_if_generation_match(tmp_path: 
     assert recorded_calls[0][1]["if_generation_match"] == 0
     assert recorded_calls[1][1]["if_generation_match"] is None
     assert recorded_calls[2][1]["if_generation_match"] is None
+
+    # Default omitted date_stamp includes UTC timestamp + short SHA-256 to avoid same-day 412 collisions
+    recorded_calls.clear()
+    default_receipt = pub.publish_snapshot(sqlite_path, manifest_path)
+    assert re.fullmatch(
+        r"snapshots/paidmcp_\d{8}T\d{6}Z_[a-f0-9]{8}\.sqlite",
+        recorded_calls[0][0],
+    )
+    assert default_receipt.dated_sqlite_uri.endswith(f"_{default_receipt.sqlite_sha256[:8]}.sqlite")
 
     # Tamper with sqlite bytes after manifest creation -> must abort BEFORE any upload
     recorded_calls.clear()

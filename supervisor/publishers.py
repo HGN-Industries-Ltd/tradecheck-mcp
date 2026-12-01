@@ -74,7 +74,10 @@ class GcsSnapshotPublisher:
                 f"manifest={sqlite_sha256} actual={actual_sha256}"
             )
 
-        stamp = date_stamp or datetime.now(timezone.utc).strftime("%Y%m%d")
+        stamp = (
+            date_stamp
+            or f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{actual_sha256[:8]}"
+        )
         dated_object = f"snapshots/paidmcp_{stamp}.sqlite"
         latest_object = "snapshots/paidmcp_latest.sqlite"
         manifest_object = "snapshots/snapshot_manifest.json"
