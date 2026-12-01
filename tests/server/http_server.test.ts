@@ -510,4 +510,74 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(srv.server.requestTimeout).toBe(30_000);
     expect(srv.server.keepAliveTimeout).toBe(5_000);
   });
+
+  it("serves /icon.png, /icon.svg, and /favicon.ico with security headers and documents every tools/list input property", async () => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    const pngRes = await fetch(`${srv.baseUrl}/icon.png`);
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get("content-type")).toBe("image/png");
+    expect(pngRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(pngRes.headers.get("cache-control")).toBe("public, max-age=86400");
+    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    expect(Array.from(pngBytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const headPng = await fetch(`${srv.baseUrl}/icon.png`, { method: "HEAD" });
+    expect(headPng.status).toBe(200);
+    expect(await headPng.text()).toBe("");
+
+    const postPng = await fetch(`${srv.baseUrl}/icon.png`, { method: "POST" });
+    expect(postPng.status).toBe(405);
+
+    const svgRes = await fetch(`${srv.baseUrl}/icon.svg`);
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get("content-type")).toContain("image/svg+xml");
+    const svgText = await svgRes.text();
+    expect(svgText).toContain("<svg");
+    expect(svgText).not.toContain("<script");
+
+    const favRes = await fetch(`${srv.baseUrl}/favicon.ico`);
+    expect(favRes.status).toBe(200);
+    expect(favRes.headers.get("content-type")).toBe("image/png");
+
+    const listRes = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }> };
+    };
+    expect(listJson.result.tools).toHaveLength(11);
+
+    const missingDescriptions: string[] = [];
+    const visitSchema = (schema: unknown, path: string): void => {
+      if (typeof schema !== "object" || schema === null) {
+        return;
+      }
+      const obj = schema as Record<string, unknown>;
+      const props = obj["properties"];
+      if (typeof props === "object" && props !== null) {
+        for (const [key, propSchema] of Object.entries(props as Record<string, unknown>)) {
+          const propPath = `${path}.${key}`;
+          const propObj = propSchema as Record<string, unknown> | null;
+          if (!propObj || typeof propObj["description"] !== "string" || propObj["description"].trim().length < 8) {
+            missingDescriptions.push(propPath);
+          }
+          visitSchema(propSchema, propPath);
+        }
+      }
+      if (obj["items"] !== undefined) {
+        visitSchema(obj["items"], `${path}[]`);
+      }
+    };
+
+    for (const tool of listJson.result.tools) {
+      expect(tool.description && tool.description.trim().length).toBeGreaterThan(15);
+      visitSchema(tool.inputSchema, tool.name);
+    }
+    expect(missingDescriptions).toEqual([]);
+  });
 });

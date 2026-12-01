@@ -5,21 +5,73 @@ export type DwellingType = z.infer<typeof DwellingTypeSchema>;
 
 export const GpdoClassAInputSchema = z
   .object({
-    dwellingType: DwellingTypeSchema,
-    storeys: z.enum(["SINGLE", "TWO_OR_MORE"]),
-    rearProjectionM: z.number().positive().max(50),
-    maxHeightM: z.number().positive().max(20),
-    eavesHeightM: z.number().positive().max(20),
-    distanceToBoundaryM: z.number().nonnegative().max(100),
-    existingHouseRidgeHeightM: z.number().positive().max(25),
-    existingHouseEavesHeightM: z.number().positive().max(20),
-    originalCurtilageAreaSqm: z.number().positive(),
-    existingExtensionsFootprintSqm: z.number().nonnegative().default(0),
-    proposedFootprintSqm: z.number().positive(),
-    isArticle23Land: z.boolean().default(false),
-    isListedBuilding: z.boolean().default(false),
-    extendsBeyondSideWall: z.boolean().default(false),
-    proposedWidthRatioOfOriginalHouse: z.number().positive().max(2).optional(),
+    dwellingType: DwellingTypeSchema.describe(
+      "House type under England GPDO Part 1 Class A ('DETACHED', 'SEMI_DETACHED', or 'TERRACED')."
+    ),
+    storeys: z
+      .enum(["SINGLE", "TWO_OR_MORE"])
+      .describe("Number of storeys in the proposed extension ('SINGLE' or 'TWO_OR_MORE')."),
+    rearProjectionM: z
+      .number()
+      .positive()
+      .max(50)
+      .describe("Rear projection depth in metres measured beyond the rear wall of the original dwellinghouse."),
+    maxHeightM: z
+      .number()
+      .positive()
+      .max(20)
+      .describe("Maximum overall ridge/top height of the proposed extension in metres above ground level."),
+    eavesHeightM: z
+      .number()
+      .positive()
+      .max(20)
+      .describe("Height of the proposed extension's eaves in metres above ground level."),
+    distanceToBoundaryM: z
+      .number()
+      .nonnegative()
+      .max(100)
+      .describe("Shortest distance in metres from the proposed extension to the nearest plot boundary."),
+    existingHouseRidgeHeightM: z
+      .number()
+      .positive()
+      .max(25)
+      .describe("Highest roof ridge height of the existing dwellinghouse in metres."),
+    existingHouseEavesHeightM: z
+      .number()
+      .positive()
+      .max(20)
+      .describe("Eaves height of the existing dwellinghouse in metres."),
+    originalCurtilageAreaSqm: z
+      .number()
+      .positive()
+      .describe("Total area of the curtilage (excluding the footprint of the original house) in square metres."),
+    existingExtensionsFootprintSqm: z
+      .number()
+      .nonnegative()
+      .default(0)
+      .describe("Ground footprint in square metres already covered by existing extensions or outbuildings within the curtilage (default 0)."),
+    proposedFootprintSqm: z
+      .number()
+      .positive()
+      .describe("Ground footprint area of the proposed extension in square metres."),
+    isArticle23Land: z
+      .boolean()
+      .default(false)
+      .describe("True if the dwelling sits on Article 2(3) designated land (Conservation Area, National Park, AONB, World Heritage Site, or The Broads)."),
+    isListedBuilding: z
+      .boolean()
+      .default(false)
+      .describe("True if the dwellinghouse is a statutory Listed Building (removes Class A permitted development rights)."),
+    extendsBeyondSideWall: z
+      .boolean()
+      .default(false)
+      .describe("True if the proposed extension projects beyond a wall forming a side elevation of the original dwellinghouse."),
+    proposedWidthRatioOfOriginalHouse: z
+      .number()
+      .positive()
+      .max(2)
+      .optional()
+      .describe("Ratio of proposed side-extension width to the width of the original dwellinghouse (e.g. 0.5 = 50% width limit)."),
   })
   .strict();
 
@@ -60,14 +112,37 @@ export type GpdoVerdictOutput = z.infer<typeof GpdoVerdictOutputSchema>;
 
 export const GpdoOutbuildingInputSchema = z
   .object({
-    maxHeightM: z.number().positive(),
-    eavesHeightM: z.number().positive(),
-    roofType: z.enum(["DUAL_PITCHED", "OTHER"]),
-    distanceToBoundaryM: z.number().nonnegative(),
-    forwardOfPrincipalElevation: z.boolean(),
-    proposedFootprintSqm: z.number().positive(),
-    originalCurtilageAreaSqm: z.number().positive(),
-    existingBuildingsCurtilageSqm: z.number().nonnegative().default(0),
+    maxHeightM: z
+      .number()
+      .positive()
+      .describe("Maximum overall height of the proposed Class E outbuilding in metres."),
+    eavesHeightM: z
+      .number()
+      .positive()
+      .describe("Eaves height of the proposed outbuilding in metres (statutory Class E limit is 2.5m)."),
+    roofType: z
+      .enum(["DUAL_PITCHED", "OTHER"])
+      .describe("Outbuilding roof geometry ('DUAL_PITCHED' allows up to 4.0m max height beyond 2m from boundary; 'OTHER' caps at 3.0m)."),
+    distanceToBoundaryM: z
+      .number()
+      .nonnegative()
+      .describe("Shortest horizontal distance in metres from the outbuilding to the curtilage boundary."),
+    forwardOfPrincipalElevation: z
+      .boolean()
+      .describe("True if any part of the outbuilding sits forward of a wall forming the principal elevation of the original house."),
+    proposedFootprintSqm: z
+      .number()
+      .positive()
+      .describe("Ground footprint area of the proposed outbuilding in square metres."),
+    originalCurtilageAreaSqm: z
+      .number()
+      .positive()
+      .describe("Total curtilage area (excluding original house footprint) in square metres."),
+    existingBuildingsCurtilageSqm: z
+      .number()
+      .nonnegative()
+      .default(0)
+      .describe("Area in square metres already covered by existing outbuildings and extensions within the curtilage (default 0)."),
   })
   .strict();
 
@@ -75,11 +150,25 @@ export type GpdoOutbuildingInput = z.infer<typeof GpdoOutbuildingInputSchema>;
 
 export const GpdoLoftInputSchema = z
   .object({
-    additionalVolumeCubicM: z.number().positive(),
-    existingRoofAdditionsCubicM: z.number().nonnegative().default(0),
-    exceedsExistingRoofRidge: z.boolean(),
-    extendsBeyondPrincipalElevationFrontingHighway: z.boolean(),
-    eavesSetbackCm: z.number().nonnegative(),
+    additionalVolumeCubicM: z
+      .number()
+      .positive()
+      .describe("Proposed additional roof space volume in cubic metres under GPDO Part 1 Class B."),
+    existingRoofAdditionsCubicM: z
+      .number()
+      .nonnegative()
+      .default(0)
+      .describe("Volume in cubic metres of any previous roof additions already constructed on the original house (default 0)."),
+    exceedsExistingRoofRidge: z
+      .boolean()
+      .describe("True if any part of the proposed loft addition would exceed the highest part of the existing roof."),
+    extendsBeyondPrincipalElevationFrontingHighway: z
+      .boolean()
+      .describe("True if the loft addition extends beyond the plane of an existing roof slope forming the principal elevation fronting a highway."),
+    eavesSetbackCm: z
+      .number()
+      .nonnegative()
+      .describe("Setback distance in centimetres measured along the original roof plane from the outer edge of the eaves (statutory minimum 20cm)."),
   })
   .strict();
 
@@ -87,12 +176,26 @@ export type GpdoLoftInput = z.infer<typeof GpdoLoftInputSchema>;
 
 export const GpdoOutbuildingLoftInputSchema = z
   .object({
-    assessmentType: z.enum(["CLASS_E_OUTBUILDING", "CLASS_B_LOFT", "BOTH"]),
-    dwellingType: DwellingTypeSchema,
-    isArticle23Land: z.boolean().default(false),
-    isListedBuilding: z.boolean().default(false),
-    outbuilding: GpdoOutbuildingInputSchema.optional(),
-    loft: GpdoLoftInputSchema.optional(),
+    assessmentType: z
+      .enum(["CLASS_E_OUTBUILDING", "CLASS_B_LOFT", "BOTH"])
+      .describe("Which GPDO Part 1 statutory assessment to run: 'CLASS_E_OUTBUILDING', 'CLASS_B_LOFT', or 'BOTH'."),
+    dwellingType: DwellingTypeSchema.describe(
+      "House type governing Class B roof volume allowances ('TERRACED' 40 m3; 'DETACHED' or 'SEMI_DETACHED' 50 m3)."
+    ),
+    isArticle23Land: z
+      .boolean()
+      .default(false)
+      .describe("True if the property is on Article 2(3) designated land (Conservation Area, National Park, AONB, World Heritage Site, or The Broads)."),
+    isListedBuilding: z
+      .boolean()
+      .default(false)
+      .describe("True if the property is a statutory Listed Building."),
+    outbuilding: GpdoOutbuildingInputSchema.optional().describe(
+      "Proposed Class E outbuilding dimensions and siting (required when assessmentType is 'CLASS_E_OUTBUILDING' or 'BOTH')."
+    ),
+    loft: GpdoLoftInputSchema.optional().describe(
+      "Proposed Class B loft/roof addition measurements (required when assessmentType is 'CLASS_B_LOFT' or 'BOTH')."
+    ),
   })
   .strict()
   .superRefine((value, ctx) => {

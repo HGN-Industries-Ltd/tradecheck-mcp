@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AppConfig, PackId } from "../config.js";
 import type { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
@@ -9,6 +12,10 @@ import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
 import { applySecurityHeaders } from "./security_headers.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
+
+const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../public");
+const ICON_PNG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.png"));
+const ICON_SVG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.svg"));
 
 export interface PaymentGateContext {
   readonly req: IncomingMessage;
@@ -267,6 +274,36 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=300");
       res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/icon.png" || pathname === "/favicon.ico") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      applySecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Content-Length", String(ICON_PNG_BYTES.byteLength));
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.end(method === "HEAD" ? undefined : ICON_PNG_BYTES);
+      return;
+    }
+
+    if (pathname === "/icon.svg") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      applySecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+      res.setHeader("Content-Length", String(ICON_SVG_BYTES.byteLength));
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.end(method === "HEAD" ? undefined : ICON_SVG_BYTES);
       return;
     }
 

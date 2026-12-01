@@ -59,7 +59,7 @@ describe("renderLandingPage", () => {
         .update(LANDING_PAGE_CSS, "utf8")
         .digest("base64");
       expect(LANDING_PAGE_CSP).toBe(
-        `default-src 'none'; style-src 'sha256-${expectedHash}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+        `default-src 'none'; style-src 'sha256-${expectedHash}'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
       );
       expect(LANDING_PAGE_CSP).not.toContain("unsafe-inline");
       expect(html).toContain(`<style>${LANDING_PAGE_CSS}</style>`);

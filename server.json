@@ -3,11 +3,24 @@
   "name": "io.github.HGN-ind/paid-mcp",
   "title": "PaidMCP — UK & Global Compliance Engine",
   "description": "Deterministic UK/US tariff, OpenAPI/NHS FHIR, FCDO/OFAC sanctions & GPDO planning tools (x402/MPP)",
+  "websiteUrl": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/",
+  "icons": [
+    {
+      "src": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"]
+    },
+    {
+      "src": "https://paidmcp-api-j7cpz2cyjq-nw.a.run.app/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ],
   "repository": {
     "url": "https://github.com/HGN-ind/PaidMCP",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "remotes": [
     {
       "type": "streamable-http",

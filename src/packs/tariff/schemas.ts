@@ -2,8 +2,15 @@ import { z } from "zod";
 
 export const TariffLookupInputSchema = z
   .object({
-    jurisdiction: z.enum(["GB", "US"]),
-    code: z.string().regex(/^[0-9.]{6,13}$/),
+    jurisdiction: z
+      .enum(["GB", "US"])
+      .describe("Customs tariff jurisdiction: 'GB' for UK Global Online Tariff or 'US' for USITC HTS."),
+    code: z
+      .string()
+      .regex(/^[0-9.]{6,13}$/)
+      .describe(
+        "6- to 10-digit Harmonized System / commodity code (dots optional, e.g. '3209100000' for GB or '8517.13.00.00' for US)."
+      ),
   })
   .strict();
 
@@ -39,16 +46,45 @@ export type TariffLookupOutput = z.infer<typeof TariffLookupOutputSchema>;
 
 export const FreightLandedCostInputSchema = z
   .object({
-    originIso2: z.string().regex(/^[A-Z]{2}$/),
-    destination: z.enum(["GB", "US"]),
-    code: z.string().regex(/^[0-9.]{6,13}$/),
-    customsValue: z.number().positive(),
-    freightCost: z.number().nonnegative(),
-    insuranceCost: z.number().nonnegative(),
-    currency: z.enum(["GBP", "USD"]),
-    incoterm: z.enum(["EXW", "FOB", "CIF", "DDP"]),
-    tradeAgreementCode: z.string().trim().min(2).max(16).optional(),
-    transportMode: z.enum(["OCEAN", "AIR", "COURIER", "ROAD"]),
+    originIso2: z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .describe("Two-letter uppercase ISO 3166-1 alpha-2 country of origin code (e.g. 'CN', 'DE', 'US')."),
+    destination: z
+      .enum(["GB", "US"])
+      .describe("Import destination customs jurisdiction: 'GB' (United Kingdom) or 'US' (United States)."),
+    code: z
+      .string()
+      .regex(/^[0-9.]{6,13}$/)
+      .describe("6- to 10-digit UK commodity code or US HTS tariff code (dots optional)."),
+    customsValue: z
+      .number()
+      .positive()
+      .describe("Declared commercial value of the goods in major currency units (must be > 0)."),
+    freightCost: z
+      .number()
+      .nonnegative()
+      .describe("International freight shipping cost in major currency units (>= 0)."),
+    insuranceCost: z
+      .number()
+      .nonnegative()
+      .describe("Cargo transit insurance cost in major currency units (>= 0)."),
+    currency: z
+      .enum(["GBP", "USD"])
+      .describe("Monetary currency matching the destination ('GBP' for GB imports, 'USD' for US imports)."),
+    incoterm: z
+      .enum(["EXW", "FOB", "CIF", "DDP"])
+      .describe("Shipment Incoterms 2020 delivery basis controlling CIF/FOB customs valuation ('EXW', 'FOB', 'CIF', or 'DDP')."),
+    tradeAgreementCode: z
+      .string()
+      .trim()
+      .min(2)
+      .max(16)
+      .optional()
+      .describe("Optional preferential trade agreement code to apply reduced duty rates when eligible (e.g. 'EU', 'USMCA', 'CPT')."),
+    transportMode: z
+      .enum(["OCEAN", "AIR", "COURIER", "ROAD"])
+      .describe("Primary freight transport mode ('OCEAN' applies US Harbor Maintenance Fee on US imports; 'AIR', 'COURIER', or 'ROAD')."),
   })
   .strict();
 
@@ -80,7 +116,11 @@ export const MAX_FREIGHT_LANDED_COST_BATCH_ITEMS = 20;
 
 export const TariffLookupBatchInputSchema = z
   .object({
-    items: z.array(TariffLookupInputSchema).min(1).max(MAX_TARIFF_LOOKUP_BATCH_ITEMS),
+    items: z
+      .array(TariffLookupInputSchema)
+      .min(1)
+      .max(MAX_TARIFF_LOOKUP_BATCH_ITEMS)
+      .describe("Ordered list of 1 to 25 UK/US tariff lookup requests to evaluate in a single batch call."),
   })
   .strict();
 
@@ -124,7 +164,11 @@ export type TariffLookupBatchOutput = z.infer<typeof TariffLookupBatchOutputSche
 
 export const FreightLandedCostBatchInputSchema = z
   .object({
-    items: z.array(FreightLandedCostInputSchema).min(1).max(MAX_FREIGHT_LANDED_COST_BATCH_ITEMS),
+    items: z
+      .array(FreightLandedCostInputSchema)
+      .min(1)
+      .max(MAX_FREIGHT_LANDED_COST_BATCH_ITEMS)
+      .describe("Ordered list of 1 to 20 shipment landed-cost calculations to run with per-row error isolation."),
   })
   .strict();
 

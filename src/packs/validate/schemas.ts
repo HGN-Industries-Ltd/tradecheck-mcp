@@ -17,8 +17,13 @@ export type ValidationIssue = z.infer<typeof ValidationIssueSchema>;
 
 export const ValidateOpenApiInputSchema = z
   .object({
-    document: z.record(z.string(), z.unknown()),
-    strictSecurity: z.boolean().default(true),
+    document: z
+      .record(z.string(), z.unknown())
+      .describe("Parsed OpenAPI 3.1.0 specification object to validate structurally and semantically."),
+    strictSecurity: z
+      .boolean()
+      .default(true)
+      .describe("When true (default), flags missing or unreferenced securitySchemes and unsecured operations as errors."),
   })
   .strict();
 
@@ -48,8 +53,12 @@ export type FhirUkCoreProfile = z.infer<typeof FhirUkCoreProfileSchema>;
 
 export const ValidateFhirUkCoreInputSchema = z
   .object({
-    resource: z.record(z.string(), z.unknown()),
-    profile: FhirUkCoreProfileSchema.default("UKCore-Patient"),
+    resource: z
+      .record(z.string(), z.unknown())
+      .describe("Parsed HL7 FHIR R4 resource JSON object (e.g. Patient, Organization, or Practitioner) to validate."),
+    profile: FhirUkCoreProfileSchema.default("UKCore-Patient").describe(
+      "Target NHS England UK Core or base FHIR R4 profile to enforce ('UKCore-Patient', 'UKCore-Organization', 'UKCore-Practitioner', or 'FHIR-R4-Base')."
+    ),
   })
   .strict();
 

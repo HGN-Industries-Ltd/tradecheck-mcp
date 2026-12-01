@@ -290,7 +290,7 @@ const LANDING_PAGE_STYLE_SHA256 = createHash("sha256")
   .digest("base64");
 
 export const LANDING_PAGE_CSP =
-  `default-src 'none'; style-src 'sha256-${LANDING_PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  `default-src 'none'; style-src 'sha256-${LANDING_PAGE_STYLE_SHA256}'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
 const landingPageRenderCache = new WeakMap<
   AppConfig,
@@ -406,6 +406,8 @@ export function renderLandingPage(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PaidMCP — Deterministic UK &amp; Global Compliance MCP Server</title>
   <meta name="description" content="Zero-LLM deterministic UK/US tariffs, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, FCDO/OFAC sanctions screening, and England GPDO planning MCP server.">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${LANDING_PAGE_CSS}</style>
 </head>
 <body>
