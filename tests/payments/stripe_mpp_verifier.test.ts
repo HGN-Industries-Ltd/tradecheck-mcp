@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   STRIPE_CLIENT_TIMEOUT_MS,
+  STRIPE_MPP_MIN_AMOUNT_USD,
   StripeMppVerifier,
   createZeroRetryStripeClient,
+  effectiveStripeMppAmountUsd,
   type MppxChargeFactory,
 } from "../../src/payments/stripe_mpp_verifier.js";
 
@@ -30,7 +32,71 @@ describe("StripeMppVerifier", () => {
     expect(challenge.wwwAuthenticate).toContain("Payment ");
     expect(challenge.wwwAuthenticate).toContain('method="stripe"');
     expect(challenge.challenge.profileId).toBe("prof_test_123");
-    expect(challenge.challenge.amountUsd).toBe(0.03);
+    expect(challenge.challenge.amountUsd).toBe(STRIPE_MPP_MIN_AMOUNT_USD);
+  });
+
+  it("enforces Stripe's $0.50 USD minimum floor consistently across challenge and SPT verification while preserving amounts >= $0.50", async () => {
+    expect(STRIPE_MPP_MIN_AMOUNT_USD).toBe(0.5);
+    expect(effectiveStripeMppAmountUsd(0.03)).toBe(0.5);
+    expect(effectiveStripeMppAmountUsd(0.07)).toBe(0.5);
+    expect(effectiveStripeMppAmountUsd(0.5)).toBe(0.5);
+    expect(effectiveStripeMppAmountUsd(1.25)).toBe(1.25);
+
+    const seenAmounts: string[] = [];
+    const spyFactory: MppxChargeFactory = (params) => {
+      seenAmounts.push(params.amount);
+      return async (req: Request) => {
+        if (req.headers.get("authorization") === "Payment spt_ok") {
+          const receipt = Buffer.from(JSON.stringify({ reference: "pi_min_floor_1" })).toString("base64url");
+          return {
+            status: 200 as const,
+            withReceipt: (res: Response) => {
+              const headers = new Headers(res.headers);
+              headers.set("Payment-Receipt", receipt);
+              return new Response(res.body, { status: res.status, headers });
+            },
+          };
+        }
+        return {
+          status: 402 as const,
+          challenge: new Response("402", {
+            status: 402,
+            headers: { "WWW-Authenticate": 'Payment method="stripe"' },
+          }),
+        };
+      };
+    };
+
+    const verifier = new StripeMppVerifier({
+      secretKey: "sk_test_123",
+      profileId: "prof_test_123",
+      mppSecretKey: "0123456789abcdef0123456789abcdef",
+      browserCheckoutUrl: "https://buy.stripe.com/test_paidmcp",
+      chargeFactory: spyFactory,
+    });
+
+    const lowChallenge = await verifier.buildChallengeHeader({
+      amountUsd: 0.03,
+      toolName: "tariff_lookup",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+    expect(lowChallenge.challenge.amountUsd).toBe(0.5);
+
+    const lowVerify = await verifier.verifySharedPaymentToken("Payment spt_ok", {
+      amountUsd: 0.03,
+      toolName: "tariff_lookup",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+    expect(lowVerify.outcome.ok).toBe(true);
+
+    const highChallenge = await verifier.buildChallengeHeader({
+      amountUsd: 1.25,
+      toolName: "bulk_compliance_batch",
+      requestUrl: "https://api.paidmcp.dev/mcp",
+    });
+    expect(highChallenge.challenge.amountUsd).toBe(1.25);
+
+    expect(seenAmounts).toEqual(["0.50", "0.50", "1.25"]);
   });
 
   it("verifies valid Shared Payment Token via mppx handler and emits Payment-Receipt settlement ID", async () => {

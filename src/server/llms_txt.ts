@@ -75,7 +75,7 @@ export function renderLlmsTxt(
       ? ` Browser requests (\`Accept: text/html\`) redirect to \`${config.STRIPE_CHECKOUT_URL}\`.`
       : "";
     rails.push(
-      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\`. Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
+      `- **Stripe Machine Payments Protocol (MPP):** Profile \`${config.STRIPE_PROFILE_ID}\` ($0.50 USD minimum per card charge; use x402 for $0.03-$0.07 micropayments). Handshake headers: \`WWW-Authenticate\` (Shared Payment Token) -> \`Authorization\` -> \`Payment-Receipt\`.${checkoutNote}`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {

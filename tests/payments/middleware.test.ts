@@ -160,7 +160,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     const body = (await unpaid.json()) as {
       error: string;
       priceUsd: number;
-      challenges: Array<{ rail: string }>;
+      challenges: Array<{ rail: string; amountUsd: number }>;
     };
     expect(body.error).toBe("payment_required");
     expect(body.priceUsd).toBe(0.03);
@@ -169,6 +169,8 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       "stripe_mpp",
       "mcp_marketplace_key",
     ]);
+    expect(body.challenges.find((c) => c.rail === "x402")?.amountUsd).toBe(0.03);
+    expect(body.challenges.find((c) => c.rail === "stripe_mpp")?.amountUsd).toBe(0.5);
 
     const browserPost = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
@@ -268,10 +270,15 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
 
     const ledgerLines = readFileSync(ledgerPath, "utf8").trim().split("\n");
     expect(ledgerLines).toHaveLength(3);
-    const railsRecorded = ledgerLines.map(
-      (line) => (JSON.parse(line) as { rail: string }).rail
+    const ledgerEntries = ledgerLines.map(
+      (line) => JSON.parse(line) as { rail: string; amountUsd: number }
     );
-    expect(railsRecorded).toEqual(["x402", "stripe_mpp", "mcp_marketplace_key"]);
+    expect(ledgerEntries.map((e) => e.rail)).toEqual([
+      "x402",
+      "stripe_mpp",
+      "mcp_marketplace_key",
+    ]);
+    expect(ledgerEntries.map((e) => e.amountUsd)).toEqual([0.03, 0.5, 0.03]);
   });
 
   it("rejects failed x402/marketplace proofs and proofs targeting disabled rails with HTTP 402", async () => {

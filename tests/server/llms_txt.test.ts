@@ -29,6 +29,7 @@ describe("renderLlmsTxt", () => {
 
       expect(rendered).toContain("https://api.paidmcp.dev/mcp");
       expect(rendered).toContain("prof_public_stripe_123");
+      expect(rendered).toContain("$0.50 USD minimum");
       expect(rendered).toContain("0x1111111111111111111111111111111111111111");
       expect(rendered).toContain("https://buy.stripe.com/paidmcp_tier");
       expect(rendered).toContain("`tariff_lookup` ($0.03 USD/call | pack: `tariff`)");

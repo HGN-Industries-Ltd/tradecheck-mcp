@@ -6,7 +6,7 @@ import {
   MarketplaceLicenseVerifier,
   buildMarketplaceChallengeDescriptor,
 } from "./marketplace_verifier.js";
-import { StripeMppVerifier } from "./stripe_mpp_verifier.js";
+import { StripeMppVerifier, effectiveStripeMppAmountUsd } from "./stripe_mpp_verifier.js";
 import type { Http402Challenge } from "./types.js";
 import {
   X402FacilitatorVerifier,
@@ -198,7 +198,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         settlementId: verified.outcome.settlementId,
         packId: context.packId,
         toolName: context.toolName,
-        amountUsd: context.priceUsd,
+        amountUsd: effectiveStripeMppAmountUsd(context.priceUsd),
         snapshotSha256: context.snapshotSha256,
         requestSha256: context.requestSha256,
       });

@@ -34,6 +34,11 @@ export interface StripeMppVerifierOptions {
 }
 
 export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
+export const STRIPE_MPP_MIN_AMOUNT_USD = 0.5;
+
+export function effectiveStripeMppAmountUsd(amountUsd: number): number {
+  return Math.max(amountUsd, STRIPE_MPP_MIN_AMOUNT_USD);
+}
 
 export function createZeroRetryStripeClient(secretKey: string): Stripe {
   return new Stripe(secretKey, {
@@ -106,8 +111,9 @@ export class StripeMppVerifier {
     readonly toolName: string;
     readonly requestUrl: string;
   }): Promise<StripeMppChallengeResult> {
+    const effectiveAmountUsd = effectiveStripeMppAmountUsd(params.amountUsd);
     const handler = this.chargeFactory({
-      amount: params.amountUsd.toFixed(2),
+      amount: effectiveAmountUsd.toFixed(2),
       currency: "usd",
       decimals: 2,
       description: `PaidMCP ${params.toolName}`,
@@ -126,7 +132,7 @@ export class StripeMppVerifier {
       wwwAuthenticate,
       challenge: {
         rail: "stripe_mpp",
-        amountUsd: params.amountUsd,
+        amountUsd: effectiveAmountUsd,
         profileId: this.profileId,
         browserCheckoutUrl: this.getBrowserCheckoutRedirectUrl(params.toolName),
       },
@@ -157,8 +163,9 @@ export class StripeMppVerifier {
       };
     }
 
+    const effectiveAmountUsd = effectiveStripeMppAmountUsd(params.amountUsd);
     const handler = this.chargeFactory({
-      amount: params.amountUsd.toFixed(2),
+      amount: effectiveAmountUsd.toFixed(2),
       currency: "usd",
       decimals: 2,
       description: `PaidMCP ${params.toolName}`,
