@@ -101,6 +101,8 @@ const EnvSchema = z
         .optional()
     ),
     API_KEY_STORE_MODE: z.enum(["disabled", "memory", "firestore"]).default("disabled"),
+    FREE_TRIAL_DAILY_LIMIT: z.coerce.number().int().min(0).max(50).default(0),
+    FREE_TRIAL_GLOBAL_DAILY_CAP: z.coerce.number().int().min(1).max(10000).default(500),
     GCP_PROJECT_ID: optionalTrimmedString,
     SMTP_HOST: optionalTrimmedString,
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),

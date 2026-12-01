@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "paidmcp": {
+      "url": "https://mcp.hgn.industries/mcp",
+      "headers": {
+        "Authorization": "Bearer pmcp_trial"
+      }
+    }
+  }
+}

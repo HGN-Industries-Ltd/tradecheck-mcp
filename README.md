@@ -46,9 +46,9 @@ Discovery methods (`initialize`, `ping`, `tools/list`) and pre-payment Zod input
 
 ## Quickstart
 
-### Connect via MCP Client (Streamable HTTP + Bearer API Key)
+### Try Live in 10 Seconds (5 Free Calls/Day, No Card Required)
 
-Purchase a [$10 Credit Pack (250 calls)](https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801) or [$29/mo Pro Subscription (1,500 calls/mo)](https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800) to automatically receive a `pmcp_live_...` API key on the post-checkout screen and by email:
+Use `Authorization: Bearer pmcp_trial` on any single-item tool (up to 5 calls/day per IP). Swap `pmcp_trial` for a `pmcp_live_...` key from a [$10 Credit Pack (250 calls)](https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801) or [$29/mo Pro Subscription (1,500 calls/mo)](https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800) when ready for production volume or bulk tools:
 
 ```json
 {
@@ -56,12 +56,14 @@ Purchase a [$10 Credit Pack (250 calls)](https://buy.stripe.com/4gMdR2eWtcjr9mc3
     "paidmcp": {
       "url": "https://mcp.hgn.industries/mcp",
       "headers": {
-        "Authorization": "Bearer pmcp_live_your_key_here"
+        "Authorization": "Bearer pmcp_trial"
       }
     }
   }
 }
 ```
+
+See [examples/](examples/) for copy-paste **Claude Desktop / Cursor**, **`curl`**, **OpenAI Agents SDK**, and **`@x402/fetch`** agent templates.
 
 ### Inspect Schemas Without Authentication
 

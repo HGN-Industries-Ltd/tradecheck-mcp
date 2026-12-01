@@ -405,6 +405,13 @@ export function renderLandingPage(
       mcpServers: {
         paidmcp: {
           url: mcpUrl,
+          ...(config.FREE_TRIAL_DAILY_LIMIT > 0
+            ? {
+                headers: {
+                  Authorization: "Bearer pmcp_trial",
+                },
+              }
+            : {}),
         },
       },
     },
@@ -417,6 +424,21 @@ export function renderLandingPage(
     `  -H "Content-Type: application/json" \\`,
     `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`,
   ].join("\n");
+
+  const trialCurlBlock =
+    config.FREE_TRIAL_DAILY_LIMIT > 0
+      ? `<div>
+            <div class="snippet-label">Try a Live UK CBAM Lookup Now (${config.FREE_TRIAL_DAILY_LIMIT} Free Trial Calls/Day, No Card Required)</div>
+            <pre><code>${escapeHtml(
+              [
+                `curl -sS -X POST "${mcpUrl}" \\`,
+                `  -H "Content-Type: application/json" \\`,
+                `  -H "Authorization: Bearer pmcp_trial" \\`,
+                `  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cbam_scope_check","arguments":{"cnCode":"25231000"}}}'`,
+              ].join("\n")
+            )}</code></pre>
+          </div>`
+      : "";
 
   const checkoutCta = checkoutHref
     ? `<a class="btn" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a>`
@@ -431,7 +453,7 @@ export function renderLandingPage(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PaidMCP — Deterministic UK &amp; Global Compliance MCP Server</title>
-  <meta name="description" content="Zero-LLM deterministic UK/US tariffs, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, FCDO/OFAC sanctions screening, and England GPDO planning MCP server.">
+  <meta name="description" content="Zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${LANDING_PAGE_CSS}</style>
@@ -442,7 +464,7 @@ export function renderLandingPage(
     <header>
       <div class="eyebrow">Live &middot; Zero-LLM Deterministic Fast Path &middot; ${escapeHtml(config.GCP_REGION)}</div>
       <h1>PaidMCP — UK &amp; Global Compliance MCP Server</h1>
-      <p class="lead">Deterministic UK/US customs tariffs, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, UK FCDO / US OFAC sanctions screening, and England GPDO planning calculators backed by verified read-only SQLite snapshots.</p>
+      <p class="lead">Deterministic UK/US customs tariffs, UK/EU CBAM 2027 (570 live HMRC CN codes), AML country/corridor risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, and England GPDO calculators backed by SHA-256 verified SQLite snapshots.</p>
       <div class="actions">
         <a class="btn btn-primary" href="/llms.txt">Read /llms.txt</a>
         <a class="btn" href="/health">Health &amp; Checksum</a>
@@ -496,6 +518,7 @@ export function renderLandingPage(
             <div class="snippet-label">Inspect Live Tool Schemas (Free, Unauthenticated)</div>
             <pre><code>${escapeHtml(discoveryCurl)}</code></pre>
           </div>
+          ${trialCurlBlock}
         </div>
       </section>
     </main>

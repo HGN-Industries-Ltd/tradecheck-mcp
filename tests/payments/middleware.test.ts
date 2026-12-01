@@ -7,6 +7,7 @@ import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
 import { AppendOnlySettlementLedger } from "../../src/payments/ledger.js";
 import { InMemoryApiKeyStore } from "../../src/payments/api_key_store.js";
+import { InMemoryFreeTrialStore } from "../../src/payments/free_trial_store.js";
 import { MarketplaceLicenseVerifier } from "../../src/payments/marketplace_verifier.js";
 import { createHybridPaymentGate } from "../../src/payments/middleware.js";
 import {
@@ -685,5 +686,116 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     };
     expect(tempoEntry.rail).toBe("stripe_mpp");
     expect(tempoEntry.amountUsd).toBe(0.03);
+  });
+
+  it("supports Bearer pmcp_trial free sandbox for single tools while preserving HTTP 402 for unauthenticated and bulk calls", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-trial-gate-"));
+    const ledgerPath = join(dir, "ledger.jsonl");
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      LEDGER_LOCAL_PATH: ledgerPath,
+      API_KEY_STORE_MODE: "memory",
+      FREE_TRIAL_DAILY_LIMIT: "2",
+      FREE_TRIAL_GLOBAL_DAILY_CAP: "50",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_test",
+      STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/pack_test",
+    });
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const ledger = new AppendOnlySettlementLedger({ localPath: ledgerPath });
+    const apiKeyStore = new InMemoryApiKeyStore();
+    const freeTrialStore = new InMemoryFreeTrialStore({
+      nowFn: () => Date.parse("2026-12-01T18:00:00Z"),
+    });
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      apiKeyStore,
+      freeTrialStore,
+    });
+    const server = createPaidMcpHttpServer({ config, registry, snapshotStore, paymentGate });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    // Unauthenticated call MUST still return HTTP 402 (preserving x402 / MPP protocol) with trialHint
+    const unauth = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: toolCallPayload,
+    });
+    expect(unauth.status).toBe(402);
+    const unauthJson = (await unauth.json()) as { trialHint?: string };
+    expect(unauthJson.trialHint).toContain("Bearer pmcp_trial");
+
+    // Bulk tool rejects pmcp_trial immediately with 402
+    const bulkPayload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: {
+        name: "tariff_lookup_batch",
+        arguments: { items: [{ jurisdiction: "GB", code: "3209100000" }] },
+      },
+    });
+    const bulkTrial = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pmcp_trial",
+        "X-Real-IP": "198.51.100.25",
+      },
+      body: bulkPayload,
+    });
+    expect(bulkTrial.status).toBe(402);
+
+    // 2 single-tool trial calls succeed with remaining headers
+    const t1 = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pmcp_trial",
+        "X-Real-IP": "198.51.100.25",
+      },
+      body: toolCallPayload,
+    });
+    expect(t1.status).toBe(200);
+    expect(t1.headers.get("x-paidmcp-trial-remaining")).toBe("1");
+    expect(t1.headers.get("x-paidmcp-trial-limit")).toBe("2");
+    expect(t1.headers.get("x-mcp-settlement-id")).toMatch(/^trial_/);
+
+    const t2 = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pmcp_trial",
+        "X-Real-IP": "198.51.100.25",
+      },
+      body: toolCallPayload,
+    });
+    expect(t2.status).toBe(200);
+    expect(t2.headers.get("x-paidmcp-trial-remaining")).toBe("0");
+
+    // 3rd call from same IP is rejected with HTTP 402
+    const t3 = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pmcp_trial",
+        "X-Real-IP": "198.51.100.25",
+      },
+      body: toolCallPayload,
+    });
+    expect(t3.status).toBe(402);
   });
 });

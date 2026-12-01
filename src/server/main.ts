@@ -7,6 +7,11 @@ import {
   InMemoryApiKeyStore,
   type ApiKeyStore,
 } from "../payments/api_key_store.js";
+import {
+  FirestoreFreeTrialStore,
+  InMemoryFreeTrialStore,
+  type FreeTrialStore,
+} from "../payments/free_trial_store.js";
 import { SmtpWelcomeEmailSender, type WelcomeEmailSender } from "../payments/key_email_sender.js";
 import { AppendOnlySettlementLedger } from "../payments/ledger.js";
 import { createHybridPaymentGate } from "../payments/middleware.js";
@@ -62,6 +67,13 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
     apiKeyStore = new InMemoryApiKeyStore();
   }
 
+  let freeTrialStore: FreeTrialStore | undefined;
+  if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
+    freeTrialStore = firestore
+      ? new FirestoreFreeTrialStore({ firestore })
+      : new InMemoryFreeTrialStore();
+  }
+
   let welcomeEmailSender: WelcomeEmailSender | undefined;
   if (
     config.SMTP_HOST &&
@@ -98,6 +110,7 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
         config,
         ledger,
         ...(apiKeyStore ? { apiKeyStore } : {}),
+        ...(freeTrialStore ? { freeTrialStore } : {}),
         ...(mppxStore ? { mppxStore } : {}),
       })
     : undefined;

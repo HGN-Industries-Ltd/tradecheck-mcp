@@ -3,6 +3,12 @@ import type { Store } from "mppx/server";
 import type { AppConfig } from "../config.js";
 import type { PaymentGateContext, PaymentGateHandler, PaymentGateResult } from "../server/http_server.js";
 import { toolCallCreditCost, type ApiKeyStore } from "./api_key_store.js";
+import {
+  FREE_TRIAL_BEARER_TOKEN,
+  FREE_TRIAL_MAX_TOOL_PRICE_USD,
+  extractClientIp,
+  type FreeTrialStore,
+} from "./free_trial_store.js";
 import type { AppendOnlySettlementLedger } from "./ledger.js";
 import {
   MarketplaceLicenseVerifier,
@@ -24,6 +30,7 @@ export interface HybridPaymentGateDeps {
   readonly stripeMppVerifier?: StripeMppVerifier;
   readonly marketplaceVerifier?: MarketplaceLicenseVerifier;
   readonly apiKeyStore?: ApiKeyStore;
+  readonly freeTrialStore?: FreeTrialStore;
   readonly mppxStore?: Store.AtomicStore;
 }
 
@@ -39,7 +46,7 @@ function readHeader(req: IncomingMessage, name: string): string | undefined {
 }
 
 export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGateHandler {
-  const { config, ledger, apiKeyStore } = deps;
+  const { config, ledger, apiKeyStore, freeTrialStore } = deps;
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
 
   const x402Verifier =
@@ -128,6 +135,13 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
       });
     }
 
+    const trialHint =
+      freeTrialStore &&
+      config.FREE_TRIAL_DAILY_LIMIT > 0 &&
+      context.priceUsd <= FREE_TRIAL_MAX_TOOL_PRICE_USD
+        ? `Send header 'Authorization: Bearer ${FREE_TRIAL_BEARER_TOKEN}' for ${config.FREE_TRIAL_DAILY_LIMIT} free single-tool trial calls/day (no card required).`
+        : undefined;
+
     return {
       action: "reject",
       statusCode: 402,
@@ -140,12 +154,14 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
             toolName: context.toolName,
             priceUsd: context.priceUsd,
             challenges,
+            ...(trialHint ? { trialHint } : {}),
           }
         : {
             error: "payment_required",
             toolName: context.toolName,
             priceUsd: context.priceUsd,
             challenges,
+            ...(trialHint ? { trialHint } : {}),
           },
     };
   }
@@ -196,13 +212,43 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
     }
 
     if (authHeader !== undefined && /^bearer(?:\s|$)/i.test(authHeader.trim())) {
+      const rawKey = authHeader.trim().slice("bearer".length).trim();
+      if (rawKey === FREE_TRIAL_BEARER_TOKEN) {
+        if (!freeTrialStore || config.FREE_TRIAL_DAILY_LIMIT <= 0) {
+          return buildChallengeResponse(context, {
+            rail: "bearer_api_key",
+            reason: "Free trial sandbox is not enabled on this server.",
+          });
+        }
+        const trial = await freeTrialStore.consumeTrialCall({
+          clientIp: extractClientIp(context.req),
+          toolName: context.toolName,
+          priceUsd: context.priceUsd,
+          dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
+          globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
+        });
+        if (!trial.ok) {
+          return buildChallengeResponse(context, {
+            rail: "bearer_api_key",
+            reason: trial.reason,
+          });
+        }
+        return {
+          action: "allow",
+          responseHeaders: {
+            "X-MCP-Settlement-Id": trial.settlementId,
+            "X-PaidMCP-Trial-Remaining": String(trial.trialRemaining),
+            "X-PaidMCP-Trial-Limit": String(trial.dailyLimit),
+          },
+        };
+      }
+
       if (!apiKeyStore) {
         return buildChallengeResponse(context, {
           rail: "bearer_api_key",
           reason: "Bearer API key rail is not enabled on this server.",
         });
       }
-      const rawKey = authHeader.trim().slice("bearer".length).trim();
       const consumed = await apiKeyStore.consumeKeyCall({
         rawKey,
         toolName: context.toolName,

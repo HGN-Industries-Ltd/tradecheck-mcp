@@ -96,6 +96,11 @@ export function renderLlmsTxt(
       `- **Bearer API Key (Auto-Provisioned):** Send \`Authorization: Bearer pmcp_live_...\` (1 call per single tool, 10 calls per bulk/batch tool).${checkoutSummary}`
     );
   }
+  if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
+    rails.push(
+      `- **Free Trial Sandbox (No Card Required):** Send \`Authorization: Bearer pmcp_trial\` for up to ${config.FREE_TRIAL_DAILY_LIMIT} free single-item tool calls/day per IP (< $0.50 tools only). Unauthenticated \`tools/call\` requests always return standard HTTP 402 challenges for x402 & Stripe MPP agents.`
+    );
+  }
   if (config.MCP_MARKETPLACE_API_KEY) {
     rails.push(
       `- **MCP Marketplace License Key:** Send \`x-mcp-license-key\` header ($29/mo subscription tier for 1,500 calls/mo, 85% rev share).`
