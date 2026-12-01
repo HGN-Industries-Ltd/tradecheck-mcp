@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+node_modules
+dist
+coverage
+.coverage
+__pycache__
+*.pyc
+*.log
+data/paidmcp.sqlite
+data/snapshot_manifest.json
