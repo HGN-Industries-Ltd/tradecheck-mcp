@@ -131,6 +131,27 @@ class UpstreamDriftReport(BaseModel, frozen=True):
 
 MAX_UPSTREAM_RESPONSE_BYTES = 50 * 1024 * 1024
 _MAX_SIGNATURE_TOKEN_CHARS = 80
+_REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+OFAC_ALLOWED_REDIRECT_HOSTS: tuple[str, ...] = (
+    "www.treasury.gov",
+    "ofac.treasury.gov",
+    "sanctionslistservice.ofac.treas.gov",
+    ".s3.us-gov-west-1.amazonaws.com",
+)
+
+
+def _host_matches_allowlist(host: str, allowlist: Sequence[str]) -> bool:
+    normalized = host.strip().lower().rstrip(".")
+    if not normalized:
+        return False
+    for entry in allowlist:
+        rule = entry.strip().lower().rstrip(".")
+        if rule.startswith("."):
+            if normalized.endswith(rule) and len(normalized) > len(rule):
+                return True
+        elif normalized == rule:
+            return True
+    return False
 
 
 def _validate_outbound_request_url(request: httpx.Request) -> None:
@@ -179,60 +200,87 @@ def _strict_get(
     url: str,
     *,
     max_bytes: int = MAX_UPSTREAM_RESPONSE_BYTES,
+    allowed_redirect_hosts: Sequence[str] = (),
+    max_redirects: int = 3,
 ) -> httpx.Response:
     validate_http_client_policy(0)
-    with client.stream("GET", url) as resp:
-        validate_http_client_policy(0, resp.status_code)
-        if resp.status_code < 200 or resp.status_code >= 300:
-            preview_chunks: list[bytes] = []
-            preview_len = 0
+    current_url = url
+    for hop in range(max_redirects + 1):
+        with client.stream("GET", current_url) as resp:
+            validate_http_client_policy(0, resp.status_code)
+            if (
+                resp.status_code in _REDIRECT_STATUS_CODES
+                and allowed_redirect_hosts
+                and resp.headers.get("location")
+            ):
+                if hop >= max_redirects:
+                    raise UpstreamFetchError(
+                        f"Upstream GET {url} exceeded redirect limit ({max_redirects})"
+                    )
+                location = resp.headers["location"].strip()
+                resolved = httpx.URL(current_url).join(location)
+                next_url = str(resolved)
+                _validate_outbound_request_url(httpx.Request("GET", next_url))
+                next_host = (resolved.host or "").strip().lower().rstrip(".")
+                if not _host_matches_allowlist(next_host, allowed_redirect_hosts):
+                    raise UpstreamFetchError(
+                        f"Blocked redirect from {current_url} to disallowed host {next_host!r}"
+                    )
+                current_url = next_url
+                continue
+
+            if resp.status_code < 200 or resp.status_code >= 300:
+                preview_chunks: list[bytes] = []
+                preview_len = 0
+                for chunk in resp.iter_bytes():
+                    need = 1024 - preview_len
+                    if need <= 0:
+                        break
+                    preview_chunks.append(chunk[:need])
+                    preview_len += min(len(chunk), need)
+                preview_text = b"".join(preview_chunks).decode("utf-8", errors="replace")[:240]
+                raise UpstreamFetchError(
+                    f"Upstream GET {current_url} returned HTTP {resp.status_code}: {preview_text}"
+                )
+
+            content_length_raw = resp.headers.get("content-length")
+            if content_length_raw is not None:
+                try:
+                    declared_length = int(content_length_raw.strip())
+                except ValueError as exc:
+                    raise UpstreamFetchError(
+                        f"Upstream GET {current_url} returned invalid Content-Length header: {content_length_raw!r}"
+                    ) from exc
+                if declared_length > max_bytes:
+                    raise UpstreamFetchError(
+                        f"Upstream GET {current_url} Content-Length {declared_length} exceeds limit of {max_bytes} bytes"
+                    )
+
+            chunks: list[bytes] = []
+            total_bytes = 0
             for chunk in resp.iter_bytes():
-                need = 1024 - preview_len
-                if need <= 0:
-                    break
-                preview_chunks.append(chunk[:need])
-                preview_len += min(len(chunk), need)
-            preview_text = b"".join(preview_chunks).decode("utf-8", errors="replace")[:240]
-            raise UpstreamFetchError(
-                f"Upstream GET {url} returned HTTP {resp.status_code}: {preview_text}"
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise UpstreamFetchError(
+                        f"Upstream GET {current_url} response body exceeded limit of {max_bytes} bytes"
+                    )
+                chunks.append(chunk)
+
+            clean_headers = httpx.Headers(
+                [
+                    (k, v)
+                    for k, v in resp.headers.multi_items()
+                    if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+                ]
+            )
+            return httpx.Response(
+                status_code=resp.status_code,
+                headers=clean_headers,
+                content=b"".join(chunks),
+                request=resp.request,
             )
 
-        content_length_raw = resp.headers.get("content-length")
-        if content_length_raw is not None:
-            try:
-                declared_length = int(content_length_raw.strip())
-            except ValueError as exc:
-                raise UpstreamFetchError(
-                    f"Upstream GET {url} returned invalid Content-Length header: {content_length_raw!r}"
-                ) from exc
-            if declared_length > max_bytes:
-                raise UpstreamFetchError(
-                    f"Upstream GET {url} Content-Length {declared_length} exceeds limit of {max_bytes} bytes"
-                )
-
-        chunks: list[bytes] = []
-        total_bytes = 0
-        for chunk in resp.iter_bytes():
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                raise UpstreamFetchError(
-                    f"Upstream GET {url} response body exceeded limit of {max_bytes} bytes"
-                )
-            chunks.append(chunk)
-
-        clean_headers = httpx.Headers(
-            [
-                (k, v)
-                for k, v in resp.headers.multi_items()
-                if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
-            ]
-        )
-        return httpx.Response(
-            status_code=resp.status_code,
-            headers=clean_headers,
-            content=b"".join(chunks),
-            request=resp.request,
-        )
+    raise UpstreamFetchError(f"Upstream GET {url} exceeded redirect limit ({max_redirects})")
 
 
 def _excerpt(raw: str, limit: int = 320) -> str:
@@ -765,7 +813,11 @@ def fetch_us_ofac_sdn(
     *,
     include_alt: bool = False,
 ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], str]:
-    resp = _strict_get(client, US_OFAC_SDN_URL)
+    resp = _strict_get(
+        client,
+        US_OFAC_SDN_URL,
+        allowed_redirect_hosts=OFAC_ALLOWED_REDIRECT_HOSTS,
+    )
     raw_text = resp.text.lstrip("\ufeff")
     digest_hasher = hashlib.sha256(raw_text.encode("utf-8"))
 
@@ -831,7 +883,11 @@ def fetch_us_ofac_sdn(
 
     aliases: list[tuple[Any, ...]] = []
     if include_alt:
-        alt_resp = _strict_get(client, US_OFAC_ALT_URL)
+        alt_resp = _strict_get(
+            client,
+            US_OFAC_ALT_URL,
+            allowed_redirect_hosts=OFAC_ALLOWED_REDIRECT_HOSTS,
+        )
         alt_text = alt_resp.text.lstrip("\ufeff")
         digest_hasher.update(alt_text.encode("utf-8"))
         for row_idx, row in enumerate(csv.reader(io.StringIO(alt_text))):

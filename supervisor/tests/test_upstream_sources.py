@@ -444,3 +444,46 @@ def test_upstream_parsers_handle_malformed_parent_json_sec232_rels_and_truncate_
         with pytest.raises(SchemaDriftError) as ofac_exc:
             fetch_us_ofac_sdn(client)
     assert len(ofac_exc.value.detail.error_signature) <= 200
+
+
+@respx.mock
+def test_ofac_follows_allowlisted_redirects_and_blocks_disallowed_or_excessive_hops() -> None:
+    hop1_sdn = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/sdn.csv"
+    hop2_sdn = "https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/sdn.csv?sig=1"
+    hop1_alt = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/alt.csv"
+    hop2_alt = "https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/alt.csv?sig=1"
+
+    respx.get(US_OFAC_SDN_URL).mock(return_value=httpx.Response(302, headers={"Location": hop1_sdn}))
+    respx.get(hop1_sdn).mock(return_value=httpx.Response(302, headers={"Location": hop2_sdn}))
+    respx.get(hop2_sdn).mock(return_value=httpx.Response(200, text=SAMPLE_OFAC_SDN_CSV))
+
+    respx.get(US_OFAC_ALT_URL).mock(return_value=httpx.Response(302, headers={"Location": hop1_alt}))
+    respx.get(hop1_alt).mock(return_value=httpx.Response(302, headers={"Location": hop2_alt}))
+    respx.get(hop2_alt).mock(return_value=httpx.Response(200, text=SAMPLE_OFAC_ALT_CSV))
+
+    with create_strict_http_client() as client:
+        entries, aliases, digest = fetch_us_ofac_sdn(client, include_alt=True)
+    assert len(entries) == 2
+    assert len(aliases) == 1
+    assert len(digest) == 64
+
+    evil_route = respx.get("https://evil.example/sdn.csv").mock(
+        return_value=httpx.Response(200, text=SAMPLE_OFAC_SDN_CSV)
+    )
+    respx.get(US_OFAC_SDN_URL).mock(
+        return_value=httpx.Response(302, headers={"Location": "https://evil.example/sdn.csv"})
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(UpstreamFetchError, match="disallowed host"):
+            fetch_us_ofac_sdn(client, include_alt=False)
+    assert evil_route.call_count == 0
+
+    respx.get(US_OFAC_SDN_URL).mock(
+        return_value=httpx.Response(302, headers={"Location": hop1_sdn})
+    )
+    respx.get(hop1_sdn).mock(
+        return_value=httpx.Response(302, headers={"Location": US_OFAC_SDN_URL})
+    )
+    with create_strict_http_client() as client:
+        with pytest.raises(UpstreamFetchError, match="redirect limit"):
+            fetch_us_ofac_sdn(client, include_alt=False)
