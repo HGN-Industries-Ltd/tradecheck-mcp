@@ -143,6 +143,11 @@ def run_daily_cycle(
             tokens_used=tokens_used,
             model_calls=model_calls,
         )
+        print(
+            json.dumps({"event": "supervisor_halt", **payload.model_dump(mode="json")}),
+            file=sys.stderr,
+            flush=True,
+        )
         active_dead_letter(config, payload)
         return SupervisorRunOutcome(
             exit_code=1,

@@ -966,3 +966,36 @@ def test_runner_catches_committed_test_edit_during_repair_in_real_git_repo(
     assert len(dead_letters) == 1
     assert dead_letters[0].breaker_tripped == "TestImmutabilityViolationError"
     assert "tests/config.test.ts" in dead_letters[0].reason
+
+
+def test_runner_logs_scrubbed_halt_payload_to_stderr_before_dead_letter_dispatch(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from supervisor.dead_letter import DeadLetterDeliveryError
+
+    env = _base_env()
+    env["RESEND_API_KEY"] = "re_super_secret_token_999"
+    cfg = load_supervisor_config(env)
+
+    def failing_sender(c: Any, p: DeadLetterPayload) -> None:
+        raise DeadLetterDeliveryError("No dead-letter transport configured")
+
+    with pytest.raises(DeadLetterDeliveryError):
+        run_daily_cycle(
+            cfg,
+            repo_root=tmp_path,
+            work_dir=tmp_path / "work",
+            run_id="run-stderr-diag",
+            workspace_reset_fn=lambda p: None,
+            upstream_collector=lambda: (_ for _ in ()).throw(
+                RuntimeError("boom with re_super_secret_token_999")
+            ),
+            dead_letter_sender=failing_sender,
+        )
+
+    captured = capsys.readouterr()
+    assert "supervisor_halt" in captured.err
+    assert "run-stderr-diag" in captured.err
+    assert "[REDACTED]" in captured.err
+    assert "re_super_secret_token_999" not in captured.err

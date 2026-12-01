@@ -10,6 +10,7 @@ COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version \
     && apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -21,7 +22,7 @@ RUN npm ci
 
 COPY supervisor/pyproject.toml /app/supervisor/pyproject.toml
 COPY supervisor /app/supervisor
-RUN pip install --no-cache-dir "/app/supervisor[dev]"
+RUN pip install --no-cache-dir -e "/app/supervisor[dev]"
 
 COPY tsconfig.json vitest.config.ts ./
 COPY src /app/src
