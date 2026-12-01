@@ -23,13 +23,14 @@ COPY supervisor/pyproject.toml /app/supervisor/pyproject.toml
 COPY supervisor /app/supervisor
 RUN pip install --no-cache-dir "/app/supervisor[dev]"
 
-COPY .gitignore tsconfig.json vitest.config.ts ./
+COPY tsconfig.json vitest.config.ts ./
 COPY src /app/src
 COPY tests /app/tests
 COPY public /app/public
 COPY data/paidmcp_test_fixture.sqlite data/paidmcp_test_fixture.manifest.json /app/data/
 
-RUN git init -b main \
+RUN printf 'node_modules/\n__pycache__/\n.pytest_cache/\n*.pyc\ndist/\ncoverage/\n' > /app/.gitignore \
+    && git init -b main \
     && git config user.email "supervisor@paidmcp.dev" \
     && git config user.name "PaidMCP Supervisor" \
     && git add -A \
