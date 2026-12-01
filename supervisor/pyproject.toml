@@ -26,7 +26,7 @@ agent = [
 
 [tool.setuptools]
 package-dir = {"supervisor" = "."}
-packages = ["supervisor"]
+packages = ["supervisor", "supervisor.social"]
 
 [tool.setuptools.package-data]
 supervisor = ["skills/*.md"]

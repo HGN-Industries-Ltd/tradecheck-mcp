@@ -50,6 +50,14 @@ class GcsSnapshotPublisher:
             self._storage_client = storage.Client()
         return self._storage_client
 
+    def read_active_manifest(self) -> dict[str, Any] | None:
+        validate_http_client_policy(0)
+        bucket = self._get_client().bucket(self.bucket_name)
+        blob = bucket.blob("snapshots/snapshot_manifest.json")
+        if not blob.exists(retry=None):
+            return None
+        return json.loads(blob.download_as_text(encoding="utf-8", retry=None))
+
     def publish_snapshot(
         self,
         sqlite_path: Path,

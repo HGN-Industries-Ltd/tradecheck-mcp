@@ -31,6 +31,8 @@ from .publishers import (
 )
 from .repair_agent import GeminiHydrogenRepairAgent
 from .snapshot_builder import REPO_ROOT, build_snapshot
+from .social.drafter import draft_from_snapshot_diff, send_approval_digest_email
+from .social.store import FirestoreSocialStore, SocialPostStore
 from .upstream_sources import (
     UpstreamDriftReport,
     UpstreamFetchError,
@@ -107,6 +109,7 @@ def run_daily_cycle(
     gcs_publisher: GcsSnapshotPublisher | None = None,
     github_publisher: GitHubPrPublisher | None = None,
     dead_letter_sender: Callable[[SupervisorConfig, DeadLetterPayload], None] | None = None,
+    social_store: SocialPostStore | None = None,
 ) -> SupervisorRunOutcome:
     validate_http_client_policy(config.http_max_retries)
     active_run_id = run_id or f"sup-{uuid.uuid4().hex[:12]}"
@@ -272,6 +275,23 @@ def run_daily_cycle(
 
             try:
                 publisher = gcs_publisher or GcsSnapshotPublisher(config.gcs_snapshot_bucket)
+                previous_manifest: dict[str, Any] | None = None
+                if (config.social_auto_draft_enabled or social_store is not None) and hasattr(
+                    publisher, "read_active_manifest"
+                ):
+                    try:
+                        previous_manifest = publisher.read_active_manifest()
+                    except Exception as exc:
+                        print(
+                            json.dumps(
+                                {
+                                    "event": "social_previous_manifest_read_failed",
+                                    "message": scrub_secrets(str(exc), config),
+                                }
+                            ),
+                            file=sys.stderr,
+                            flush=True,
+                        )
                 receipt = publisher.publish_snapshot(candidate_sqlite, candidate_manifest)
             except AssertionError:
                 raise
@@ -285,6 +305,54 @@ def run_daily_cycle(
                     model_calls=0,
                     tokens_used=0,
                 )
+
+            if config.social_auto_draft_enabled or social_store is not None:
+                try:
+                    new_manifest = json.loads(candidate_manifest.read_text(encoding="utf-8"))
+                    prev_counts = (
+                        previous_manifest.get("rowCounts")
+                        if isinstance(previous_manifest, dict)
+                        else None
+                    )
+                    active_social_store = social_store or (
+                        FirestoreSocialStore(project_id=config.google_cloud_project)
+                        if config.google_cloud_project
+                        else None
+                    )
+                    if active_social_store is not None and isinstance(prev_counts, dict):
+                        created_drafts = draft_from_snapshot_diff(
+                            previous_row_counts=prev_counts,
+                            new_manifest=new_manifest,
+                            store=active_social_store,
+                            now_utc=active_utc_now(),
+                        )
+                        if (
+                            created_drafts
+                            and config.smtp_host
+                            and config.smtp_username
+                            and config.smtp_password
+                        ):
+                            send_approval_digest_email(
+                                drafts=created_drafts,
+                                smtp_host=config.smtp_host,
+                                smtp_port=config.smtp_port,
+                                smtp_username=config.smtp_username,
+                                smtp_password=config.smtp_password,
+                                from_email=config.dead_letter_from_email,
+                                to_email=config.dead_letter_email,
+                            )
+                except Exception as exc:
+                    print(
+                        json.dumps(
+                            {
+                                "event": "social_auto_draft_failed",
+                                "message": scrub_secrets(str(exc), config),
+                            }
+                        ),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
             return SupervisorRunOutcome(
                 exit_code=0,
                 status="SNAPSHOT_PUBLISHED",

@@ -43,6 +43,7 @@ class SupervisorConfig(BaseModel, frozen=True):
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_username: str | None = None
     smtp_password: str | None = None
+    social_auto_draft_enabled: bool = False
 
     @field_validator("http_max_retries", mode="before")
     @classmethod
@@ -152,6 +153,7 @@ def load_supervisor_config(env: Mapping[str, str]) -> SupervisorConfig:
         smtp_port=int((env.get("SMTP_PORT") or "587").strip()),
         smtp_username=(env.get("SMTP_USERNAME") or "").strip() or None,
         smtp_password=(env.get("SMTP_PASSWORD") or "").strip() or None,
+        social_auto_draft_enabled=_is_truthy(env.get("SOCIAL_AUTO_DRAFT_ENABLED")),
     )
 
 
