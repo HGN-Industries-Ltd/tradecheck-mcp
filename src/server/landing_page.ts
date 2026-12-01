@@ -525,7 +525,7 @@ export function renderLandingPage(
 
     <footer>
       <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/paid-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code></span>
-      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://github.com/HGN-ind/PaidMCP/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
+      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/paid-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/PaidMCP/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
     </footer>
   </div>
 </body>

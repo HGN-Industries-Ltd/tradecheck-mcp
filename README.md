@@ -1,6 +1,8 @@
 # PaidMCP — Deterministic UK & Global Compliance MCP Server
 
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.HGN--ind%2Fpaid--mcp-0f766e)](https://registry.modelcontextprotocol.io)
+[![Glama MCP Server](https://glama.ai/mcp/servers/HGN-ind/PaidMCP/badges/score.svg)](https://glama.ai/mcp/servers/HGN-ind/PaidMCP)
+[![Glama MCP Connector](https://glama.ai/mcp/connectors/io.github.HGN-ind/paid-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.HGN-ind/paid-mcp)
 
 PaidMCP is a **100% deterministic, zero-LLM** Model Context Protocol (MCP) server built for autonomous AI agents and compliance pipelines. Every tool runs deterministic statutory math, JSON Schema / FHIR validation, or indexed read-only SQLite lookups against SHA-256-verified regulatory snapshots — eliminating LLM hallucinations and per-request inference latency.
 
@@ -9,6 +11,7 @@ PaidMCP is a **100% deterministic, zero-LLM** Model Context Protocol (MCP) serve
 - **Agent Discovery Manifest:** `https://mcp.hgn.industries/llms.txt`
 - **Health & Snapshot Checksum:** `https://mcp.hgn.industries/health`
 - **Official MCP Registry ID:** `io.github.HGN-ind/paid-mcp`
+- **Glama Directory & Inspector:** [Glama Server Listing](https://glama.ai/mcp/servers/HGN-ind/PaidMCP) · [Glama Connector](https://glama.ai/mcp/connectors/io.github.HGN-ind/paid-mcp) (browse all 20 tool schemas, inspect quality score, and test online with MCP Inspector)
 - **Primary Region:** `europe-west2` (London)
 
 ---
