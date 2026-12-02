@@ -32,6 +32,11 @@ describe("renderCheckoutSuccessPage", () => {
 
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain(`<style>${CHECKOUT_SUCCESS_CSS}</style>`);
+    expect(html).toContain("Your TradeCheck MCP Bearer API Key");
+    expect(html).toContain("— TradeCheck MCP</title>");
+    expect(html).toContain("Back to TradeCheck MCP");
+    expect(html).toContain("&quot;tradecheck&quot;:");
+    expect(html).not.toContain("PaidMCP");
     expect(html).toContain("pmcp_live_SecretKey1234567890abcdef1234567890");
     expect(html).toContain("Bearer pmcp_live_SecretKey1234567890abcdef1234567890");
     expect(html).toContain("https://api.paidmcp.dev/mcp");
@@ -48,6 +53,8 @@ describe("renderCheckoutSuccessPage", () => {
       result: { status: "pending" },
     });
     expect(pendingHtml).toContain('<meta http-equiv="refresh" content="3">');
+    expect(pendingHtml).toContain("Finalizing Your TradeCheck MCP API Key");
+    expect(pendingHtml).not.toContain("PaidMCP");
     expect(pendingHtml).not.toContain("<script");
 
     const alreadyRevealedHtml = renderCheckoutSuccessPage({
@@ -61,6 +68,8 @@ describe("renderCheckoutSuccessPage", () => {
     });
     expect(alreadyRevealedHtml).toContain("pmcp_live_AbCdEf");
     expect(alreadyRevealedHtml).toContain("Credit Pack");
+    expect(alreadyRevealedHtml).toContain("TradeCheck MCP stores only a SHA-256 hash");
+    expect(alreadyRevealedHtml).not.toContain("PaidMCP");
     expect(alreadyRevealedHtml).not.toContain('http-equiv="refresh"');
     expect(alreadyRevealedHtml).not.toContain("<script");
 
@@ -74,6 +83,8 @@ describe("renderCheckoutSuccessPage", () => {
     });
     expect(expiredHtml).toContain("pmcp_live_XyZ123");
     expect(expiredHtml).toContain("expired");
+    expect(expiredHtml).toContain("contact TradeCheck MCP support");
+    expect(expiredHtml).not.toContain("PaidMCP");
     expect(expiredHtml).not.toContain('http-equiv="refresh"');
     expect(expiredHtml).not.toContain("<script");
   });

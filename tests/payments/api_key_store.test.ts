@@ -434,7 +434,9 @@ describe("SmtpWelcomeEmailSender", () => {
     };
     expect(callArg.from).toBe("noreply@paidmcp.dev");
     expect(callArg.to).toBe("buyer@example.com");
-    expect(callArg.subject).toContain("PaidMCP");
+    expect(callArg.subject).toContain("TradeCheck MCP");
+    expect(callArg.text).toContain("TradeCheck MCP");
+    expect(callArg.text).toContain('"tradecheck"');
     expect(callArg.text).toContain("pmcp_live_TestKeyValue1234567890abcdef123456");
     expect(callArg.text).toContain("1,500");
     expect(callArg.text).toContain("https://api.paidmcp.dev/mcp");

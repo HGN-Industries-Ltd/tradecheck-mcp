@@ -183,6 +183,44 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         combined = "\n".join(post.segments)
         assert "+14" in combined
         assert "+2" in combined
+        assert "TradeCheck MCP" in combined
+        assert "Bearer tradecheck_trial" in combined
+        assert "https://mcp.hgn.industries" in combined
+        assert "PaidMCP" not in combined
+        assert "pmcp_trial" not in combined
+        max_chars = {"x": 280, "bluesky": 300, "linkedin": 3000}[post.channel]
+        assert all(len(seg) <= max_chars for seg in post.segments)
+
+    # Worst-case multi-table delta stays within strict channel character limits
+    manifest_many_changes = {
+        "builtAtUtc": "2026-12-03T03:00:00Z",
+        "sqliteSha256": "d" * 64,
+        "rowCounts": {
+            "sanctions_entries": 26500,
+            "cbam_cn_rules": 620,
+            "aml_country_risk": 75,
+            "export_control_entries": 140,
+            "uk_tariff_commodities": 15200,
+            "us_hts_commodities": 29500,
+        },
+    }
+    prev_all = {
+        **prev,
+        "uk_tariff_commodities": 15000,
+        "us_hts_commodities": 29000,
+    }
+    many_created = draft_from_snapshot_diff(
+        previous_row_counts=prev_all,
+        new_manifest=manifest_many_changes,
+        store=store,
+    )
+    assert len(many_created) == 3
+    for post in many_created:
+        max_chars = {"x": 280, "bluesky": 300, "linkedin": 3000}[post.channel]
+        assert all(len(seg) <= max_chars for seg in post.segments)
+        combined = "\n".join(post.segments)
+        assert "TradeCheck MCP" in combined
+        assert "Bearer tradecheck_trial" in combined
         assert "https://mcp.hgn.industries" in combined
 
     # Re-running with same snapshot SHA is idempotent (0 new drafts)
@@ -200,6 +238,24 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
     assert len(launch_drafts) == 3
     assert {p.channel for p in launch_drafts} == {"x", "linkedin", "bluesky"}
     assert seed_launch_drafts(store) == ()
+    launch_by_channel = {p.channel: p for p in launch_drafts}
+    assert len(launch_by_channel["x"].segments) == 4
+    assert len(launch_by_channel["linkedin"].segments) == 1
+    assert len(launch_by_channel["bluesky"].segments) == 2
+    assert "HGN Industries Ltd" in launch_by_channel["linkedin"].segments[0]
+    for post in launch_drafts:
+        assert post.dedupe_key == f"launch:tradecheck-v0.2.1:{post.channel}"
+        max_chars = {"x": 280, "bluesky": 300, "linkedin": 3000}[post.channel]
+        assert all(len(seg) <= max_chars for seg in post.segments)
+        combined = "\n".join(post.segments)
+        assert "TradeCheck MCP" in combined
+        assert "tradecheck_trial" in combined
+        assert "HGN-ind/tradecheck-mcp" in combined
+        assert "io.github.HGN-ind/tradecheck-mcp" in combined
+        assert "https://github.com/HGN-ind/tradecheck-mcp" in combined
+        assert "https://mcp.hgn.industries" in combined
+        assert "PaidMCP" not in combined
+        assert "pmcp_trial" not in combined
 
     # Approval digest email delivers clean summary via SMTP
     sent_messages: list[Any] = []
@@ -235,7 +291,11 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         smtp_factory=FakeSmtp,
     )
     assert len(sent_messages) == 1
+    assert "HGN Industries Social (TradeCheck MCP)" in sent_messages[0]["Subject"]
+    assert "PaidMCP Social" not in sent_messages[0]["Subject"]
     body = sent_messages[0].get_content()
+    assert "HGN Industries Social (TradeCheck MCP) Approval Digest" in body
+    assert "PaidMCP Social" not in body
     assert "python -m supervisor.social approve" in body
     assert "secret-app-password" not in body
 
@@ -399,7 +459,7 @@ def test_bluesky_publisher_authenticates_parses_facets_and_chains_thread() -> No
         post = SocialPost(
             post_id="bsky_thread_1",
             channel="bluesky",
-            segments=(text, "Part 2: 5 free calls/day via Bearer pmcp_trial"),
+            segments=(text, "Part 2: 5 free calls/day via Bearer tradecheck_trial"),
             status=PostStatus.APPROVED,
             approved_by="Haggi",
             approved_at_utc="2026-12-01T22:00:00Z",
@@ -500,7 +560,7 @@ def test_runner_auto_drafts_on_snapshot_delta_without_publishing(tmp_path: Any) 
         google_cloud_project="festive-courier-494116-v7",
         gateway=GatewayCapConfig(base_url="https://gateway.example", daily_cap_usd=10.0),
         gcs_snapshot_bucket="paidmcp-test-bucket",
-        github_repo="HGN-ind/PaidMCP",
+        github_repo="HGN-ind/tradecheck-mcp",
         dead_letter_email="ops@hgn.industries",
         social_auto_draft_enabled=True,
     )

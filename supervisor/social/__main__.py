@@ -157,7 +157,7 @@ def _run_x_oauth2_auth(
             else:
                 captured["code"] = qs.get("code", [""])[0]
                 captured["state"] = qs.get("state", [""])[0]
-                body = b"<html><body><h2>PaidMCP X OAuth 2.0 connected.</h2><p>You may close this tab and return to your terminal.</p></body></html>"
+                body = b"<html><body><h2>HGN Industries X OAuth 2.0 connected.</h2><p>You may close this tab and return to your terminal.</p></body></html>"
                 self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -225,7 +225,7 @@ def _run_x_oauth2_auth(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m supervisor.social",
-        description="PaidMCP Human-in-the-Loop Social Publisher (X, LinkedIn Org, Bluesky)",
+        description="HGN Industries Human-in-the-Loop Social Publisher (X, LinkedIn Org, Bluesky)",
     )
     parser.add_argument("--store", choices=("firestore", "memory"), default="firestore")
     parser.add_argument("--project-id", default=None)
@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("--channel", choices=("x", "linkedin", "bluesky"), required=True)
     p_draft.add_argument("--text", action="append", required=True, help="Repeat --text for threads")
 
-    sub.add_parser("seed-launch", help="Seed v0.2.0 launch drafts into Firestore as DRAFT")
+    sub.add_parser("seed-launch", help="Seed TradeCheck MCP launch drafts into Firestore as DRAFT")
 
     p_approve = sub.add_parser("approve", help="Approve a DRAFT post for publishing")
     p_approve.add_argument("post_id")

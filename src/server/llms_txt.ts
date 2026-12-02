@@ -44,9 +44,9 @@ export function renderLlmsTxt(
 
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const lines: string[] = [
-    "# PaidMCP — Deterministic UK & Global Compliance MCP Server",
+    "# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server",
     "",
-    "> 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.",
+    "> Operated by HGN Industries Ltd. 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.",
     "",
     "## Service Metadata",
     `- **Base URL:** ${baseUrl}`,
@@ -98,7 +98,7 @@ export function renderLlmsTxt(
   }
   if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
     rails.push(
-      `- **Free Trial Sandbox (No Card Required):** Send \`Authorization: Bearer pmcp_trial\` for up to ${config.FREE_TRIAL_DAILY_LIMIT} free single-item tool calls/day per IP (< $0.50 tools only). Unauthenticated \`tools/call\` requests always return standard HTTP 402 challenges for x402 & Stripe MPP agents.`
+      `- **Free Trial Sandbox (No Card Required):** Send \`Authorization: Bearer tradecheck_trial\` for up to ${config.FREE_TRIAL_DAILY_LIMIT} free single-item tool calls/day per IP (< $0.50 tools only). Unauthenticated \`tools/call\` requests always return standard HTTP 402 challenges for x402 & Stripe MPP agents.`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {

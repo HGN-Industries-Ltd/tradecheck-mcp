@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   FREE_TRIAL_BEARER_TOKEN,
   InMemoryFreeTrialStore,
+  LEGACY_FREE_TRIAL_BEARER_TOKEN,
   extractClientIp,
+  isFreeTrialBearerToken,
 } from "../../src/payments/free_trial_store.js";
 
 describe("extractClientIp", () => {
@@ -33,7 +35,7 @@ describe("InMemoryFreeTrialStore", () => {
     let nowMs = Date.parse("2026-12-01T12:00:00Z");
     const store = new InMemoryFreeTrialStore({ nowFn: () => nowMs });
 
-    expect(FREE_TRIAL_BEARER_TOKEN).toBe("pmcp_trial");
+    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tradecheck_trial");
 
     const r1 = await store.consumeTrialCall({
       clientIp: "203.0.113.42",
@@ -140,5 +142,14 @@ describe("InMemoryFreeTrialStore", () => {
     if (!g3.ok) {
       expect(g3.reason).toMatch(/global free trial capacity/i);
     }
+  });
+
+  it("accepts both tradecheck_trial and legacy pmcp_trial tokens via isFreeTrialBearerToken", () => {
+    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tradecheck_trial");
+    expect(LEGACY_FREE_TRIAL_BEARER_TOKEN).toBe("pmcp_trial");
+    expect(isFreeTrialBearerToken("tradecheck_trial")).toBe(true);
+    expect(isFreeTrialBearerToken("pmcp_trial")).toBe(true);
+    expect(isFreeTrialBearerToken("pmcp_live_abc123")).toBe(false);
+    expect(isFreeTrialBearerToken("")).toBe(false);
   });
 });

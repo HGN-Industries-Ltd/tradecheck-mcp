@@ -36,7 +36,13 @@ describe("renderLandingPage", () => {
 
       expect(html).toContain("<!DOCTYPE html>");
       expect(html).toContain("<html lang=\"en\">");
-      expect(html).toContain("PaidMCP");
+      expect(html).toContain("TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server");
+      expect(html).toContain("HGN Industries Ltd");
+      expect(html).toContain("&quot;tradecheck&quot;:");
+      expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp");
+      expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md");
+      expect(html).toContain("io.github.HGN-ind/tradecheck-mcp");
+      expect(html).toContain("https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://api.paidmcp.dev/mcp");
       expect(html).toContain("tariff_lookup");
       expect(html).toContain("tariff_lookup_batch");
@@ -126,6 +132,7 @@ describe("renderLandingPage", () => {
       STRIPE_TEMPO_DEPOSIT_ADDRESS: "0x4444444444444444444444444444444444444444",
       STRIPE_WEBHOOK_SECRET: "whsec_NEVER_LEAK_WEBHOOK",
       API_KEY_STORE_MODE: "memory",
+      FREE_TRIAL_DAILY_LIMIT: "5",
       SMTP_HOST: "smtp.example.com",
       SMTP_USERNAME: "mailer@example.com",
       SMTP_PASSWORD: "smtp_NEVER_LEAK_PASSWORD",
@@ -138,6 +145,9 @@ describe("renderLandingPage", () => {
       const llms = renderLlmsTxt(config, registry, store.getMetadata());
 
       for (const output of [html, llms]) {
+        expect(output).toContain("TradeCheck MCP");
+        expect(output).toContain("HGN Industries Ltd");
+        expect(output).toContain("Bearer tradecheck_trial");
         expect(output).toContain("Authorization: Bearer pmcp_live_");
         expect(output).toContain("https://buy.stripe.com/pro_29_mo");
         expect(output).toContain("https://buy.stripe.com/credit_pack_10");

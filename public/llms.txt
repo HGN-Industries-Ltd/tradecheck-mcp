@@ -1,6 +1,6 @@
-# PaidMCP — Deterministic UK & Global Compliance MCP Server
+# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server
 
-> 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.
+> Operated by HGN Industries Ltd. 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.
 
 ## Service Summary
 - **Canonical Domain:** `https://mcp.hgn.industries` (Cloudflare Edge -> Cloud Run `europe-west2`, London)
@@ -16,6 +16,7 @@
   - `x402` (HTTP 402 USDC micropayments on Base via Coinbase CDP facilitator)
   - `Stripe MPP` (HTTP 402 Shared Payment Token + `Accept: text/html` browser Checkout redirect; $0.50 USD card floor; Tempo `$0.01+` stablecoin ready)
   - `Bearer API Key` (`Authorization: Bearer pmcp_live_...` auto-provisioned via Stripe Checkout + Firestore + welcome email)
+  - `Free Trial Sandbox` (`Authorization: Bearer tradecheck_trial` — up to 5 free single-item tool calls/day per IP, no card required)
   - `MCP Marketplace` (`x-mcp-license-key` licensing)
 
 ## Endpoints

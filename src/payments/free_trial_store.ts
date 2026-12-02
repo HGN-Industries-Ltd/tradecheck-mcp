@@ -2,8 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { Firestore } from "@google-cloud/firestore";
 
-export const FREE_TRIAL_BEARER_TOKEN = "pmcp_trial";
+export const FREE_TRIAL_BEARER_TOKEN = "tradecheck_trial";
+export const LEGACY_FREE_TRIAL_BEARER_TOKEN = "pmcp_trial";
 export const FREE_TRIAL_MAX_TOOL_PRICE_USD = 0.49;
+
+export function isFreeTrialBearerToken(token: string): boolean {
+  return token === FREE_TRIAL_BEARER_TOKEN || token === LEGACY_FREE_TRIAL_BEARER_TOKEN;
+}
 
 const MAX_IN_MEMORY_TRIAL_BUCKETS = 10_000;
 

@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "paidmcp": {
+    "tradecheck": {
       "url": "https://mcp.hgn.industries/mcp",
       "headers": {
-        "Authorization": "Bearer pmcp_trial"
+        "Authorization": "Bearer tradecheck_trial"
       }
     }
   }

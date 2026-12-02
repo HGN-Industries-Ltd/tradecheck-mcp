@@ -116,7 +116,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(csp).toContain("style-src 'sha256-");
     expect(csp).not.toContain("unsafe-inline");
     const html = await home.text();
-    expect(html).toContain("PaidMCP");
+    expect(html).toContain("TradeCheck MCP");
     expect(html).toContain("tariff_lookup_batch");
     expect(html).toContain("/llms.txt");
 
@@ -199,6 +199,30 @@ describe("PaidMCP Streamable HTTP server", () => {
     }));
     const srv = await startTestServer(gateSpy);
     closers.push(srv.close);
+
+    const initRes = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "test-client", version: "1.0.0" },
+        },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    expect(gateSpy).not.toHaveBeenCalled();
+    const initJson = (await initRes.json()) as {
+      result: { serverInfo: { name: string; version: string } };
+    };
+    expect(initJson.result.serverInfo).toEqual({
+      name: "tradecheck-mcp",
+      version: "0.2.1",
+    });
 
     const listRes = await fetch(`${srv.baseUrl}/mcp`, {
       method: "POST",
@@ -547,6 +571,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(svgRes.headers.get("content-type")).toContain("image/svg+xml");
     const svgText = await svgRes.text();
     expect(svgText).toContain("<svg");
+    expect(svgText).toContain('aria-label="TradeCheck MCP"');
     expect(svgText).not.toContain("<script");
 
     const favRes = await fetch(`${srv.baseUrl}/favicon.ico`);

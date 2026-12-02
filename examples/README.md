@@ -1,10 +1,10 @@
-# PaidMCP Integration Examples
+# TradeCheck MCP Integration Examples
 
 Copy-pasteable templates for connecting AI agents, MCP hosts, and CLI workflows to **`https://mcp.hgn.industries/mcp`** (20 deterministic zero-LLM compliance tools across 7 packs).
 
 ## 10-Second Free Trial (No Card Required)
 
-Every example below works immediately using `Authorization: Bearer pmcp_trial` (**5 free single-item tool calls/day per IP**). When you are ready for production volume or bulk tools, swap `pmcp_trial` for a `pmcp_live_...` key from:
+Every example below works immediately using `Authorization: Bearer tradecheck_trial` (**5 free single-item tool calls/day per IP**). When you are ready for production volume or bulk tools, swap `tradecheck_trial` for a `pmcp_live_...` key from:
 
 - **$10 Credit Pack (250 calls, one-time):** https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801
 - **$29/mo Pro (1,500 calls/mo):** https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800

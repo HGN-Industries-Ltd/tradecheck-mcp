@@ -203,17 +203,17 @@ export function renderCheckoutSuccessPage(params: {
   const refreshMeta =
     result.status === "pending" ? '\n  <meta http-equiv="refresh" content="3">' : "";
 
-  let eyebrow = "PaidMCP API Key";
+  let eyebrow = "TradeCheck MCP API Key";
   let title = "Checkout Complete";
   let bodyContent = "";
 
   if (result.status === "revealed") {
     eyebrow = "Payment Confirmed &middot; One-Time Key Reveal";
-    title = "Your PaidMCP Bearer API Key";
+    title = "Your TradeCheck MCP Bearer API Key";
     const mcpConfigJson = JSON.stringify(
       {
         mcpServers: {
-          paidmcp: {
+          tradecheck: {
             url: mcpUrl,
             headers: {
               Authorization: `Bearer ${result.apiKey}`,
@@ -265,12 +265,12 @@ export function renderCheckoutSuccessPage(params: {
     bodyContent = `
       <div class="card">
         <p>The one-time reveal for your <strong>${escapeHtml(tierDisplayName(result.tier))}</strong> key (prefix <code>${escapeHtml(result.keyPrefix)}&hellip;</code>, initial grant <code>${escapeHtml(result.callsRemaining.toLocaleString("en-US"))}</code> calls) has already been completed.</p>
-        <p class="lead">PaidMCP stores only a SHA-256 hash of active API keys and cannot redisplay a previously revealed key. Check your saved credentials or Stripe Checkout confirmation email.</p>
+        <p class="lead">TradeCheck MCP stores only a SHA-256 hash of active API keys and cannot redisplay a previously revealed key. Check your saved credentials or Stripe Checkout confirmation email.</p>
       </div>
     `;
   } else if (result.status === "pending") {
     eyebrow = "Provisioning In Progress";
-    title = "Finalizing Your PaidMCP API Key";
+    title = "Finalizing Your TradeCheck MCP API Key";
     bodyContent = `
       <div class="card">
         <p>Waiting for Stripe payment confirmation webhook to finish provisioning your API key.</p>
@@ -283,7 +283,7 @@ export function renderCheckoutSuccessPage(params: {
     bodyContent = `
       <div class="notice"><strong>Reveal expired:</strong> The 15-minute one-time reveal window for your <strong>${escapeHtml(tierDisplayName(result.tier))}</strong> key (prefix <code>${escapeHtml(result.keyPrefix)}&hellip;</code>) has expired and the temporary plaintext copy has been cleared.</div>
       <div class="card">
-        <p class="lead">Check your Stripe Checkout email inbox for your welcome email copy, or contact PaidMCP support with your key prefix and Stripe receipt.</p>
+        <p class="lead">Check your Stripe Checkout email inbox for your welcome email copy, or contact TradeCheck MCP support with your key prefix and Stripe receipt.</p>
       </div>
     `;
   }
@@ -293,7 +293,7 @@ export function renderCheckoutSuccessPage(params: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">${refreshMeta}
-  <title>${escapeHtml(title)} — PaidMCP</title>
+  <title>${escapeHtml(title)} — TradeCheck MCP</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${CHECKOUT_SUCCESS_CSS}</style>
@@ -307,7 +307,7 @@ export function renderCheckoutSuccessPage(params: {
     <main>
       ${bodyContent}
       <div class="actions">
-        <a class="btn btn-primary" href="/">Back to PaidMCP</a>
+        <a class="btn btn-primary" href="/">Back to TradeCheck MCP</a>
         <a class="btn" href="/llms.txt">View /llms.txt</a>
       </div>
     </main>

@@ -45,8 +45,10 @@ describe("StripeMppVerifier", () => {
     expect(effectiveStripeMppAmountUsd(1.25)).toBe(1.25);
 
     const seenAmounts: string[] = [];
+    const seenDescriptions: string[] = [];
     const spyFactory: MppxChargeFactory = (params) => {
       seenAmounts.push(params.amount);
+      seenDescriptions.push(params.description);
       return async (req: Request) => {
         if (req.headers.get("authorization") === "Payment spt_ok") {
           const receipt = Buffer.from(JSON.stringify({ reference: "pi_min_floor_1" })).toString("base64url");
@@ -99,6 +101,11 @@ describe("StripeMppVerifier", () => {
     expect(highChallenge.challenge.amountUsd).toBe(1.25);
 
     expect(seenAmounts).toEqual(["0.50", "0.50", "1.25"]);
+    expect(seenDescriptions).toEqual([
+      "TradeCheck MCP tariff_lookup",
+      "TradeCheck MCP tariff_lookup",
+      "TradeCheck MCP bulk_compliance_batch",
+    ]);
   });
 
   it("verifies valid Shared Payment Token via mppx handler and emits Payment-Receipt settlement ID", async () => {

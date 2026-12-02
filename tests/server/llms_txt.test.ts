@@ -27,6 +27,8 @@ describe("renderLlmsTxt", () => {
       const registry = composeRegistry(cfg.ACTIVE_PACKS, store);
       const rendered = renderLlmsTxt(cfg, registry, store.getMetadata());
 
+      expect(rendered).toContain("# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server");
+      expect(rendered).toContain("HGN Industries Ltd");
       expect(rendered).toContain("https://api.paidmcp.dev/mcp");
       expect(rendered).toContain("prof_public_stripe_123");
       expect(rendered).toContain("$0.50 USD minimum");

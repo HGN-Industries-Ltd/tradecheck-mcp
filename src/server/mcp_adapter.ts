@@ -65,8 +65,8 @@ export function getCachedMcpTools(
 export function createMcpServer(registry: DeterministicToolRegistry): Server {
   const server = new Server(
     {
-      name: "paid-mcp",
-      version: "0.1.0",
+      name: "tradecheck-mcp",
+      version: "0.2.1",
     },
     {
       capabilities: {

@@ -7,6 +7,7 @@ import {
   FREE_TRIAL_BEARER_TOKEN,
   FREE_TRIAL_MAX_TOOL_PRICE_USD,
   extractClientIp,
+  isFreeTrialBearerToken,
   type FreeTrialStore,
 } from "./free_trial_store.js";
 import type { AppendOnlySettlementLedger } from "./ledger.js";
@@ -95,7 +96,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         receiverAddress: config.X402_RECEIVER_ADDRESS,
         resourceUrl,
-        description: `PaidMCP ${context.toolName}`,
+        description: `TradeCheck MCP ${context.toolName}`,
         network: config.X402_NETWORK,
       });
       headers["PAYMENT-REQUIRED"] = buildX402ChallengeHeader(requirement);
@@ -183,7 +184,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         receiverAddress: config.X402_RECEIVER_ADDRESS,
         resourceUrl,
-        description: `PaidMCP ${context.toolName}`,
+        description: `TradeCheck MCP ${context.toolName}`,
         network: config.X402_NETWORK,
       });
       const verified = await x402Verifier.verifyAndSettle(x402Header, requirement, context.signal);
@@ -213,7 +214,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
 
     if (authHeader !== undefined && /^bearer(?:\s|$)/i.test(authHeader.trim())) {
       const rawKey = authHeader.trim().slice("bearer".length).trim();
-      if (rawKey === FREE_TRIAL_BEARER_TOKEN) {
+      if (isFreeTrialBearerToken(rawKey)) {
         if (!freeTrialStore || config.FREE_TRIAL_DAILY_LIMIT <= 0) {
           return buildChallengeResponse(context, {
             rail: "bearer_api_key",
@@ -237,8 +238,8 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           action: "allow",
           responseHeaders: {
             "X-MCP-Settlement-Id": trial.settlementId,
-            "X-PaidMCP-Trial-Remaining": String(trial.trialRemaining),
-            "X-PaidMCP-Trial-Limit": String(trial.dailyLimit),
+            "X-TradeCheck-Trial-Remaining": String(trial.trialRemaining),
+            "X-TradeCheck-Trial-Limit": String(trial.dailyLimit),
           },
         };
       }
@@ -273,7 +274,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         action: "allow",
         responseHeaders: {
           "X-MCP-Settlement-Id": consumed.settlementId,
-          "X-PaidMCP-Calls-Remaining": String(consumed.callsRemaining),
+          "X-TradeCheck-Calls-Remaining": String(consumed.callsRemaining),
         },
       };
     }

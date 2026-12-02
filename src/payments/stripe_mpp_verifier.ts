@@ -102,7 +102,7 @@ export class StripeMppVerifier {
           amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
           currency: "usd",
           decimals: 2,
-          description: `PaidMCP ${toolName}`,
+          description: `TradeCheck MCP ${toolName}`,
         });
     } else if (options.tempoDepositAddress) {
       const client = options.stripeClient ?? createZeroRetryStripeClient(options.secretKey);
@@ -118,7 +118,7 @@ export class StripeMppVerifier {
         secretKey: options.mppSecretKey,
       });
       this.buildMppxHandler = ({ amountUsd, toolName }) => {
-        const description = `PaidMCP ${toolName}`;
+        const description = `TradeCheck MCP ${toolName}`;
         const tempoAmount = Math.max(amountUsd, STRIPE_TEMPO_MIN_AMOUNT_USD).toFixed(2);
         const cardAmount = effectiveStripeMppAmountUsd(amountUsd).toFixed(2);
         return mppx.compose(
@@ -142,7 +142,7 @@ export class StripeMppVerifier {
           amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
           currency: "usd",
           decimals: 2,
-          description: `PaidMCP ${toolName}`,
+          description: `TradeCheck MCP ${toolName}`,
         }) as (request: Request) => Promise<MppxChargeOutcome>;
     }
   }

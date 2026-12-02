@@ -1,9 +1,9 @@
-# PaidMCP Agentic Social Pipeline (Option B — Direct Native APIs + Human Approval Gate)
+# HGN Industries Social Pipeline (Option B — Direct Native APIs + Human Approval Gate)
 
-PaidMCP's social pipeline runs inside Plane 2 (`supervisor/social/`) backed by Firestore (`social_posts` collection) with a **hard `DRAFT → APPROVED → PUBLISHED` human approval gate**:
+HGN Industries' umbrella social pipeline runs inside Plane 2 (`supervisor/social/`) backed by Firestore (`social_posts` collection) with a **hard `DRAFT → APPROVED → PUBLISHED` human approval gate**. It publishes for **TradeCheck MCP** (`https://mcp.hgn.industries`) and serves as the shared social publisher across future HGN Industries products (such as BidGrade, ForgeGuard, and ConfluenceGuard):
 
 - **Direct native APIs (zero SaaS subscription):** Publishes directly via official X API v2 (OAuth 2.0 PKCE + `offline.access` refresh token rotation; legacy OAuth 1.0a fallback retained for pre-Dec-2026 apps), LinkedIn Organization Posts API (`HGN Industries Ltd` Company Page), and Bluesky ATProto API.
-- **Zero hallucinations & zero accidental posting:** Plane 2 (`paidmcp-supervisor`, `03:00 UTC` daily) automatically drafts factual regulatory change summaries whenever live UK FCDO/OFAC sanctions, HMRC UK CBAM 2027, or tariff counts change and emails an approval digest to `ops@hgn.industries`. Nothing can ever be published without explicit `approve` + `publish`.
+- **Zero hallucinations & zero accidental posting:** Plane 2 (`paidmcp-supervisor`, `03:00 UTC` daily) automatically drafts factual TradeCheck MCP regulatory change summaries whenever live UK FCDO/OFAC sanctions, HMRC UK CBAM 2027, or tariff counts change and emails an approval digest (`[HGN Industries Social (TradeCheck MCP)]`) to `ops@hgn.industries`. Nothing can ever be published without explicit `approve` + `publish`.
 - **Zero implicit retries (`retries=0`):** Halts immediately on HTTP `400`, `401`, or `403`.
 
 ---
@@ -14,7 +14,7 @@ PaidMCP's social pipeline runs inside Plane 2 (`supervisor/social/`) backed by F
 # List all pending DRAFT posts in Firestore
 python -m supervisor.social list --status DRAFT
 
-# Seed the v0.2.0 launch posts (X 4-part thread, LinkedIn Org post, Bluesky 2-part thread) as DRAFTs
+# Seed the TradeCheck MCP launch posts (X 4-part thread, LinkedIn Org post, Bluesky 2-part thread) as DRAFTs
 python -m supervisor.social seed-launch
 
 # Inspect a specific draft
@@ -44,7 +44,7 @@ python -m supervisor.social digest --print-only
 All secret containers already exist in GCP Secret Manager (`festive-courier-494116-v7`, `europe-west2`). Use masked PowerShell prompts below so raw secrets never appear in terminal history or chat:
 
 ### A. Bluesky (2 Minutes — Easiest First!)
-1. In Bluesky (`https://bsky.app`) → **Settings → Privacy and security → App passwords → Add App Password** (e.g. `PaidMCP Publisher`).
+1. In Bluesky (`https://bsky.app`) → **Settings → Privacy and security → App passwords → Add App Password** (e.g. `HGN Industries Publisher`).
 2. Store the app password in Secret Manager:
    ```powershell
    $s = Read-Host -AsSecureString "BLUESKY_APP_PASSWORD"; [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) | gcloud secrets versions add BLUESKY_APP_PASSWORD --project=festive-courier-494116-v7 --data-file=-

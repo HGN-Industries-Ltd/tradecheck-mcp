@@ -403,12 +403,12 @@ export function renderLandingPage(
   const mcpClientConfig = JSON.stringify(
     {
       mcpServers: {
-        paidmcp: {
+        tradecheck: {
           url: mcpUrl,
           ...(config.FREE_TRIAL_DAILY_LIMIT > 0
             ? {
                 headers: {
-                  Authorization: "Bearer pmcp_trial",
+                  Authorization: "Bearer tradecheck_trial",
                 },
               }
             : {}),
@@ -433,7 +433,7 @@ export function renderLandingPage(
               [
                 `curl -sS -X POST "${mcpUrl}" \\`,
                 `  -H "Content-Type: application/json" \\`,
-                `  -H "Authorization: Bearer pmcp_trial" \\`,
+                `  -H "Authorization: Bearer tradecheck_trial" \\`,
                 `  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cbam_scope_check","arguments":{"cnCode":"25231000"}}}'`,
               ].join("\n")
             )}</code></pre>
@@ -452,8 +452,8 @@ export function renderLandingPage(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PaidMCP — Deterministic UK &amp; Global Compliance MCP Server</title>
-  <meta name="description" content="Zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
+  <title>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</title>
+  <meta name="description" content="TradeCheck MCP by HGN Industries Ltd — zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${LANDING_PAGE_CSS}</style>
@@ -463,14 +463,14 @@ export function renderLandingPage(
   <div class="wrap">
     <header>
       <div class="eyebrow">Live &middot; Zero-LLM Deterministic Fast Path &middot; ${escapeHtml(config.GCP_REGION)}</div>
-      <h1>PaidMCP — UK &amp; Global Compliance MCP Server</h1>
-      <p class="lead">Deterministic UK/US customs tariffs, UK/EU CBAM 2027 (570 live HMRC CN codes), AML country/corridor risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, and England GPDO calculators backed by SHA-256 verified SQLite snapshots.</p>
+      <h1>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</h1>
+      <p class="lead">By HGN Industries Ltd &mdash; deterministic UK/US customs tariffs, UK/EU CBAM 2027 (570 live HMRC CN codes), AML country/corridor risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, and England GPDO calculators backed by SHA-256 verified SQLite snapshots.</p>
       <div class="actions">
         <a class="btn btn-primary" href="/llms.txt">Read /llms.txt</a>
         <a class="btn" href="/health">Health &amp; Checksum</a>
         ${checkoutCta}
         ${creditPackCta}
-        <a class="btn" href="https://github.com/HGN-ind/PaidMCP" rel="noopener noreferrer">GitHub Repository</a>
+        <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub Repository</a>
       </div>
     </header>
 
@@ -524,8 +524,8 @@ export function renderLandingPage(
     </main>
 
     <footer>
-      <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/paid-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code></span>
-      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/paid-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/PaidMCP/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
+      <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code> &middot; HGN Industries Ltd</span>
+      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
     </footer>
   </div>
 </body>
