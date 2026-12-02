@@ -23,10 +23,17 @@ from supervisor.social.publishers import (
     BlueskyPublisher,
     LinkedInPublisher,
     PublishReceipt,
+    XOAuth2Publisher,
+    XOAuth2TokenBundle,
     XPublisher,
+    add_gcp_secret_version,
     build_bluesky_facets,
     build_oauth1_header,
+    build_x_oauth2_authorize_url,
+    exchange_x_oauth2_code,
+    generate_pkce_pair,
     publish_approved_post,
+    refresh_x_oauth2_token,
 )
 from supervisor.social.store import FirestoreSocialStore, InMemorySocialStore
 
@@ -556,4 +563,208 @@ def test_runner_auto_drafts_on_snapshot_delta_without_publishing(tmp_path: Any) 
     # Hard invariant: zero posts may ever be auto-published by Plane 2
     assert social_store.list_posts(status=PostStatus.PUBLISHED) == ()
     assert "+20" in drafts[0].segments[0]
+
+
+@respx.mock
+def test_x_oauth2_pkce_helpers_and_code_exchange() -> None:
+    import base64
+    import hashlib
+    import urllib.parse
+
+    verifier, challenge = generate_pkce_pair()
+    assert 43 <= len(verifier) <= 128
+    expected_challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    assert challenge == expected_challenge
+
+    auth_url = build_x_oauth2_authorize_url(
+        client_id="client_abc",
+        redirect_uri="http://127.0.0.1:8787/callback",
+        code_challenge=challenge,
+        state="state_xyz",
+    )
+    parsed = urllib.parse.urlsplit(auth_url)
+    assert parsed.scheme == "https"
+    assert parsed.netloc == "x.com"
+    assert parsed.path == "/i/oauth2/authorize"
+    params = urllib.parse.parse_qs(parsed.query)
+    assert params["response_type"] == ["code"]
+    assert params["client_id"] == ["client_abc"]
+    assert params["redirect_uri"] == ["http://127.0.0.1:8787/callback"]
+    assert params["code_challenge"] == [challenge]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["state"] == ["state_xyz"]
+    scopes = set(params["scope"][0].split())
+    assert {"tweet.read", "tweet.write", "users.read", "offline.access"} <= scopes
+
+    captured: list[httpx.Request] = []
+
+    def _handle_token(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "token_type": "bearer",
+                "expires_in": 7200,
+                "access_token": "x_access_1",
+                "scope": "tweet.read tweet.write users.read offline.access",
+                "refresh_token": "x_refresh_1",
+            },
+        )
+
+    respx.post("https://api.x.com/2/oauth2/token").mock(side_effect=_handle_token)
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0)) as client:
+        bundle = exchange_x_oauth2_code(
+            client_id="client_abc",
+            client_secret="secret_def",
+            code="auth_code_99",
+            redirect_uri="http://127.0.0.1:8787/callback",
+            code_verifier=verifier,
+            http_client=client,
+        )
+        assert bundle.access_token == "x_access_1"
+        assert bundle.refresh_token == "x_refresh_1"
+        assert bundle.expires_in == 7200
+        expected_basic = base64.b64encode(b"client_abc:secret_def").decode("ascii")
+        assert captured[0].headers["Authorization"] == f"Basic {expected_basic}"
+        form = urllib.parse.parse_qs(captured[0].content.decode("utf-8"))
+        assert form["grant_type"] == ["authorization_code"]
+        assert form["code"] == ["auth_code_99"]
+        assert form["code_verifier"] == [verifier]
+
+    respx.post("https://api.x.com/2/oauth2/token").mock(return_value=httpx.Response(400, text="invalid_grant"))
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0)) as client:
+        with pytest.raises(FatalHttpStatusError):
+            refresh_x_oauth2_token(
+                client_id="client_abc",
+                client_secret="secret_def",
+                refresh_token="expired_tok",
+                http_client=client,
+            )
+
+
+@respx.mock
+def test_x_oauth2_publisher_refreshes_rotates_token_and_chains_threads() -> None:
+    import json
+
+    with pytest.raises(ValueError, match="access_token"):
+        XOAuth2Publisher()
+
+    events: list[str] = []
+    rotated: list[XOAuth2TokenBundle] = []
+    posted_bodies: list[dict[str, Any]] = []
+    tweet_ids = iter(["2001", "2002"])
+
+    def _handle_refresh(request: httpx.Request) -> httpx.Response:
+        events.append("refresh")
+        assert request.headers["Authorization"].startswith("Basic ")
+        return httpx.Response(
+            200,
+            json={
+                "token_type": "bearer",
+                "expires_in": 7200,
+                "access_token": "fresh_bearer_tok",
+                "refresh_token": "rotated_refresh_tok_2",
+            },
+        )
+
+    def _handle_tweet(request: httpx.Request) -> httpx.Response:
+        events.append("tweet")
+        assert request.headers["Authorization"] == "Bearer fresh_bearer_tok"
+        posted_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(201, json={"data": {"id": next(tweet_ids), "text": "ok"}})
+
+    def _on_refresh(bundle: XOAuth2TokenBundle) -> None:
+        events.append("persist_refresh")
+        rotated.append(bundle)
+
+    respx.post("https://api.x.com/2/oauth2/token").mock(side_effect=_handle_refresh)
+    respx.post("https://api.x.com/2/tweets").mock(side_effect=_handle_tweet)
+
+    post = SocialPost(
+        post_id="x_oauth2_thread_1",
+        channel="x",
+        segments=("OAuth 2.0 post 1", "OAuth 2.0 post 2"),
+        status=PostStatus.APPROVED,
+        approved_by="Haggi",
+        approved_at_utc="2026-12-02T21:00:00Z",
+        created_at_utc="2026-12-02T21:00:00Z",
+        updated_at_utc="2026-12-02T21:00:00Z",
+    )
+
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0)) as client:
+        pub = XOAuth2Publisher(
+            client_id="cid_1",
+            client_secret="csec_1",
+            refresh_token="initial_refresh_1",
+            on_token_refresh=_on_refresh,
+            http_client=client,
+        )
+        receipt = pub.publish(post)
+        assert receipt.external_post_ids == ("2001", "2002")
+        assert receipt.external_urls == (
+            "https://x.com/i/web/status/2001",
+            "https://x.com/i/web/status/2002",
+        )
+        assert events == ["refresh", "persist_refresh", "tweet", "tweet"]
+        assert len(rotated) == 1
+        assert rotated[0].refresh_token == "rotated_refresh_tok_2"
+        assert posted_bodies == [
+            {"text": "OAuth 2.0 post 1"},
+            {"text": "OAuth 2.0 post 2", "reply": {"in_reply_to_tweet_id": "2001"}},
+        ]
+
+    # Direct Bearer access token without refresh call + fatal 403 halts immediately
+    respx.post("https://api.x.com/2/tweets").mock(return_value=httpx.Response(403, text="Forbidden"))
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0)) as client:
+        pub_direct = XOAuth2Publisher(access_token="direct_tok", http_client=client)
+        with pytest.raises(FatalHttpStatusError):
+            pub_direct.publish(post)
+
+
+@respx.mock
+def test_gcp_secret_manager_version_add_and_env_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import json
+    from supervisor.social.__main__ import _build_publishers_from_env
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def _handle_add(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer gcp_tok_99"
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"name": "projects/test-proj/secrets/X_OAUTH2_REFRESH_TOKEN/versions/2"},
+        )
+
+    respx.post(
+        "https://secretmanager.googleapis.com/v1/projects/test-proj/secrets/X_OAUTH2_REFRESH_TOKEN:addVersion"
+    ).mock(side_effect=_handle_add)
+
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0)) as client:
+        ver_name = add_gcp_secret_version(
+            project_id="test-proj",
+            secret_name="X_OAUTH2_REFRESH_TOKEN",
+            secret_value="new_refresh_token_xyz",
+            token_provider=lambda: "gcp_tok_99",
+            http_client=client,
+        )
+        assert ver_name.endswith("/versions/2")
+        decoded = base64.b64decode(captured_payloads[0]["payload"]["data"]).decode("utf-8")
+        assert decoded == "new_refresh_token_xyz"
+
+    monkeypatch.setenv("X_OAUTH2_CLIENT_ID", "cid_env")
+    monkeypatch.setenv("X_OAUTH2_CLIENT_SECRET", "csec_env")
+    monkeypatch.setenv("X_OAUTH2_REFRESH_TOKEN", "ref_env")
+    monkeypatch.setenv("X_API_KEY", "legacy_k")
+    monkeypatch.setenv("X_API_SECRET", "legacy_s")
+    monkeypatch.setenv("X_ACCESS_TOKEN", "legacy_t")
+    monkeypatch.setenv("X_ACCESS_TOKEN_SECRET", "legacy_ts")
+    pubs = _build_publishers_from_env(project_id="test-proj", persist_refresh_secret=False)
+    assert isinstance(pubs["x"], XOAuth2Publisher)
+
 

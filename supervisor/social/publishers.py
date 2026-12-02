@@ -7,7 +7,7 @@ import re
 import secrets
 import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 import httpx
@@ -23,9 +23,19 @@ from .models import (
     SocialPublishError,
     utc_now_iso,
 )
-from .store import SocialPostStore
+from .store import SocialPostStore, default_gcp_access_token
 
 X_TWEETS_URL = "https://api.x.com/2/tweets"
+X_OAUTH2_AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
+X_OAUTH2_TOKEN_URL = "https://api.x.com/2/oauth2/token"
+X_OAUTH2_DEFAULT_SCOPES: tuple[str, ...] = (
+    "tweet.read",
+    "tweet.write",
+    "users.read",
+    "offline.access",
+)
+DEFAULT_X_OAUTH2_REDIRECT_URI = "http://127.0.0.1:8787/callback"
+SECRET_MANAGER_API_BASE = "https://secretmanager.googleapis.com/v1"
 LINKEDIN_POSTS_URL = "https://api.linkedin.com/rest/posts"
 DEFAULT_LINKEDIN_API_VERSION = "202601"
 DEFAULT_BLUESKY_PDS_URL = "https://bsky.social"
@@ -37,6 +47,219 @@ _HASHTAG_RE = re.compile(r"(?<!\w)#([A-Za-z][A-Za-z0-9_]{0,63})")
 class PublishReceipt(BaseModel, frozen=True):
     external_post_ids: tuple[str, ...]
     external_urls: tuple[str, ...]
+
+
+class XOAuth2TokenBundle(BaseModel, frozen=True):
+    access_token: str
+    refresh_token: str | None = None
+    token_type: str = "bearer"
+    expires_in: int | None = None
+    scope: str | None = None
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    code_verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return code_verifier, code_challenge
+
+
+def build_x_oauth2_authorize_url(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    state: str,
+    scopes: tuple[str, ...] = X_OAUTH2_DEFAULT_SCOPES,
+) -> str:
+    for name, val in (
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("code_challenge", code_challenge),
+        ("state", state),
+    ):
+        if not val.strip():
+            raise ValueError(f"build_x_oauth2_authorize_url requires non-empty '{name}'.")
+    if not scopes:
+        raise ValueError("build_x_oauth2_authorize_url requires at least one scope.")
+    query = urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id.strip(),
+            "redirect_uri": redirect_uri.strip(),
+            "scope": " ".join(scopes),
+            "state": state.strip(),
+            "code_challenge": code_challenge.strip(),
+            "code_challenge_method": "S256",
+        }
+    )
+    return f"{X_OAUTH2_AUTHORIZE_URL}?{query}"
+
+
+def _build_x_oauth2_token_headers(client_id: str, client_secret: str | None) -> dict[str, str]:
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    cleaned_secret = (client_secret or "").strip()
+    if cleaned_secret:
+        basic = base64.b64encode(f"{client_id.strip()}:{cleaned_secret}".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {basic}"
+    return headers
+
+
+def _parse_x_oauth2_token_response(resp: httpx.Response, *, context: str) -> XOAuth2TokenBundle:
+    validate_http_client_policy(0, resp.status_code)
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise SocialPublishError(
+            f"X OAuth 2.0 {context} returned HTTP {resp.status_code}: {resp.text[:240]}"
+        )
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise SocialPublishError(f"X OAuth 2.0 {context} returned non-object JSON payload.")
+    access_token = str(payload.get("access_token") or "").strip()
+    if not access_token:
+        raise SocialPublishError(f"X OAuth 2.0 {context} response omitted access_token.")
+    raw_refresh = payload.get("refresh_token")
+    refresh_token = str(raw_refresh).strip() if isinstance(raw_refresh, str) and raw_refresh.strip() else None
+    raw_expires = payload.get("expires_in")
+    expires_in = int(raw_expires) if isinstance(raw_expires, int) else None
+    raw_scope = payload.get("scope")
+    scope = str(raw_scope).strip() if isinstance(raw_scope, str) and raw_scope.strip() else None
+    token_type = str(payload.get("token_type") or "bearer").strip() or "bearer"
+    return XOAuth2TokenBundle(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_type=token_type,
+        expires_in=expires_in,
+        scope=scope,
+    )
+
+
+def exchange_x_oauth2_code(
+    *,
+    client_id: str,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+    client_secret: str | None = None,
+    http_client: httpx.Client | None = None,
+) -> XOAuth2TokenBundle:
+    for name, val in (
+        ("client_id", client_id),
+        ("code", code),
+        ("redirect_uri", redirect_uri),
+        ("code_verifier", code_verifier),
+    ):
+        if not val.strip():
+            raise ValueError(f"exchange_x_oauth2_code requires non-empty '{name}'.")
+    validate_http_client_policy(0)
+
+    owns_client = http_client is None
+    client = (
+        http_client
+        if http_client is not None
+        else httpx.Client(transport=httpx.HTTPTransport(retries=0), timeout=15.0)
+    )
+    try:
+        resp = client.post(
+            X_OAUTH2_TOKEN_URL,
+            headers=_build_x_oauth2_token_headers(client_id, client_secret),
+            data={
+                "grant_type": "authorization_code",
+                "code": code.strip(),
+                "redirect_uri": redirect_uri.strip(),
+                "code_verifier": code_verifier.strip(),
+                "client_id": client_id.strip(),
+            },
+        )
+        return _parse_x_oauth2_token_response(resp, context="code exchange")
+    finally:
+        if owns_client:
+            client.close()
+
+
+def refresh_x_oauth2_token(
+    *,
+    client_id: str,
+    refresh_token: str,
+    client_secret: str | None = None,
+    http_client: httpx.Client | None = None,
+) -> XOAuth2TokenBundle:
+    if not client_id.strip():
+        raise ValueError("refresh_x_oauth2_token requires non-empty 'client_id'.")
+    if not refresh_token.strip():
+        raise ValueError("refresh_x_oauth2_token requires non-empty 'refresh_token'.")
+    validate_http_client_policy(0)
+
+    owns_client = http_client is None
+    client = (
+        http_client
+        if http_client is not None
+        else httpx.Client(transport=httpx.HTTPTransport(retries=0), timeout=15.0)
+    )
+    try:
+        resp = client.post(
+            X_OAUTH2_TOKEN_URL,
+            headers=_build_x_oauth2_token_headers(client_id, client_secret),
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token.strip(),
+                "client_id": client_id.strip(),
+            },
+        )
+        return _parse_x_oauth2_token_response(resp, context="token refresh")
+    finally:
+        if owns_client:
+            client.close()
+
+
+def add_gcp_secret_version(
+    *,
+    project_id: str,
+    secret_name: str,
+    secret_value: str,
+    token_provider: Callable[[], str] | None = None,
+    http_client: httpx.Client | None = None,
+) -> str:
+    cleaned_project = project_id.strip()
+    cleaned_secret = secret_name.strip()
+    cleaned_value = secret_value.strip()
+    if not cleaned_project:
+        raise ValueError("add_gcp_secret_version requires non-empty 'project_id'.")
+    if not cleaned_secret:
+        raise ValueError("add_gcp_secret_version requires non-empty 'secret_name'.")
+    if not cleaned_value:
+        raise ValueError("add_gcp_secret_version requires non-empty 'secret_value'.")
+    validate_http_client_policy(0)
+
+    resolve_token = token_provider or default_gcp_access_token
+    owns_client = http_client is None
+    client = (
+        http_client
+        if http_client is not None
+        else httpx.Client(transport=httpx.HTTPTransport(retries=0), timeout=15.0)
+    )
+    url = f"{SECRET_MANAGER_API_BASE}/projects/{cleaned_project}/secrets/{cleaned_secret}:addVersion"
+    encoded = base64.b64encode(cleaned_value.encode("utf-8")).decode("ascii")
+    try:
+        resp = client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {resolve_token()}",
+                "Content-Type": "application/json",
+            },
+            json={"payload": {"data": encoded}},
+        )
+        validate_http_client_policy(0, resp.status_code)
+        if resp.status_code < 200 or resp.status_code >= 300:
+            raise SocialPublishError(
+                f"GCP Secret Manager addVersion returned HTTP {resp.status_code}: {resp.text[:240]}"
+            )
+        name = str(resp.json().get("name") or "").strip()
+        if not name:
+            raise SocialPublishError("GCP Secret Manager addVersion response omitted version name.")
+        return name
+    finally:
+        if owns_client:
+            client.close()
 
 
 class SocialPublisher(Protocol):
@@ -178,6 +401,98 @@ class XPublisher:
                     X_TWEETS_URL,
                     headers={
                         "Authorization": auth_header,
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                validate_http_client_policy(0, resp.status_code)
+                if resp.status_code < 200 or resp.status_code >= 300:
+                    raise SocialPublishError(
+                        f"X API v2 returned HTTP {resp.status_code}: {resp.text[:240]}"
+                    )
+                data = resp.json().get("data")
+                tweet_id = str(data.get("id", "")).strip() if isinstance(data, dict) else ""
+                if not tweet_id:
+                    raise SocialPublishError("X API v2 response omitted data.id.")
+                ids.append(tweet_id)
+                urls.append(f"https://x.com/i/web/status/{tweet_id}")
+                previous_id = tweet_id
+        finally:
+            if owns_client:
+                client.close()
+
+        return PublishReceipt(external_post_ids=tuple(ids), external_urls=tuple(urls))
+
+
+class XOAuth2Publisher:
+    def __init__(
+        self,
+        *,
+        access_token: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        refresh_token: str | None = None,
+        on_token_refresh: Callable[[XOAuth2TokenBundle], None] | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        cleaned_access = (access_token or "").strip() or None
+        cleaned_client_id = (client_id or "").strip() or None
+        cleaned_client_secret = (client_secret or "").strip() or None
+        cleaned_refresh = (refresh_token or "").strip() or None
+
+        if cleaned_access is None and not (cleaned_client_id and cleaned_refresh):
+            raise ValueError(
+                "XOAuth2Publisher requires either non-empty 'access_token' or both 'client_id' and 'refresh_token'."
+            )
+        self._access_token = cleaned_access
+        self._client_id = cleaned_client_id
+        self._client_secret = cleaned_client_secret
+        self._refresh_token = cleaned_refresh
+        self._on_token_refresh = on_token_refresh
+        self._http_client = http_client
+
+    def _resolve_bearer_token(self, client: httpx.Client) -> str:
+        if self._access_token is not None:
+            return self._access_token
+        assert self._client_id is not None and self._refresh_token is not None
+        bundle = refresh_x_oauth2_token(
+            client_id=self._client_id,
+            client_secret=self._client_secret,
+            refresh_token=self._refresh_token,
+            http_client=client,
+        )
+        if bundle.refresh_token is not None:
+            self._refresh_token = bundle.refresh_token
+        # Persist rotated refresh token before posting so single-use refresh tokens are never lost on partial failure.
+        if self._on_token_refresh is not None:
+            self._on_token_refresh(bundle)
+        self._access_token = bundle.access_token
+        return bundle.access_token
+
+    def publish(self, post: SocialPost) -> PublishReceipt:
+        if post.channel != "x":
+            raise ValueError(f"XOAuth2Publisher cannot publish channel '{post.channel}'.")
+        validate_http_client_policy(0)
+
+        owns_client = self._http_client is None
+        client = (
+            self._http_client
+            if self._http_client is not None
+            else httpx.Client(transport=httpx.HTTPTransport(retries=0), timeout=15.0)
+        )
+        ids: list[str] = []
+        urls: list[str] = []
+        previous_id: str | None = None
+        try:
+            bearer_token = self._resolve_bearer_token(client)
+            for segment in post.segments:
+                payload: dict[str, Any] = {"text": segment}
+                if previous_id is not None:
+                    payload["reply"] = {"in_reply_to_tweet_id": previous_id}
+                resp = client.post(
+                    X_TWEETS_URL,
+                    headers={
+                        "Authorization": f"Bearer {bearer_token}",
                         "Content-Type": "application/json",
                     },
                     json=payload,
