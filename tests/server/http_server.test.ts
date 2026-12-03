@@ -133,6 +133,31 @@ describe("PaidMCP Streamable HTTP server", () => {
     );
   });
 
+  it("serves Glama connector ownership verification at /.well-known/glama.json and /mcp/.well-known/glama.json", async () => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    for (const path of ["/.well-known/glama.json", "/mcp/.well-known/glama.json"]) {
+      const res = await fetch(`${srv.baseUrl}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      const json = (await res.json()) as { $schema: string; claim: string };
+      expect(json.$schema).toBe("https://glama.ai/mcp/schemas/connector.json");
+      expect(json.claim).toBe("glama_claim_GK8Tas2nB2Jr4iV25aAnG1RMkQWVKG2U");
+
+      const headRes = await fetch(`${srv.baseUrl}${path}`, { method: "HEAD" });
+      expect(headRes.status).toBe(200);
+      expect(await headRes.text()).toBe("");
+      expect(Number(headRes.headers.get("content-length"))).toBeGreaterThan(0);
+
+      const postRes = await fetch(`${srv.baseUrl}${path}`, { method: "POST" });
+      expect(postRes.status).toBe(405);
+      expect(postRes.headers.get("allow")).toBe("GET, HEAD");
+    }
+  });
+
   it("redirects human browsers on GET /mcp with Accept: text/html to Stripe Checkout", async () => {
     const srv = await startTestServer();
     closers.push(srv.close);

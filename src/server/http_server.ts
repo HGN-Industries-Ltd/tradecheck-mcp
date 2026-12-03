@@ -21,6 +21,7 @@ const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_(?:test_|live_)?[a-zA-Z0-9_]{8,1
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../public");
 const ICON_PNG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.png"));
 const ICON_SVG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.svg"));
+const GLAMA_CLAIM_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, ".well-known/glama.json"));
 
 export interface PaymentGateContext {
   readonly req: IncomingMessage;
@@ -337,6 +338,21 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       res.setHeader("Content-Length", String(ICON_SVG_BYTES.byteLength));
       res.setHeader("Cache-Control", "public, max-age=86400");
       res.end(method === "HEAD" ? undefined : ICON_SVG_BYTES);
+      return;
+    }
+
+    if (pathname === "/.well-known/glama.json" || pathname === "/mcp/.well-known/glama.json") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      applySecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Length", String(GLAMA_CLAIM_BYTES.byteLength));
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : GLAMA_CLAIM_BYTES);
       return;
     }
 
