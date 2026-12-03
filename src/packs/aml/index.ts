@@ -24,6 +24,7 @@ export function registerAmlPack(
 ): void {
   registry.register({
     name: "aml_country_risk",
+    title: "FATF, UK MLR & EU AML Country Risk Check",
     description:
       "Deterministic jurisdiction AML & sanctions risk assessment covering FATF Black/Grey Lists (Oct 2026), UK MLR 2017 HRTC (SI 2024/69), EU Non-Cooperative Tax List (Oct 2026), UK/EU arms embargoes, and US OFAC comprehensive embargoes.",
     priceUsd: 0.04,
@@ -34,6 +35,7 @@ export function registerAmlPack(
 
   registry.register({
     name: "aml_corridor_screen",
+    title: "Cross-Border Payment & Trade Corridor AML Screen",
     description:
       "Deterministic multi-leg cross-border payment or trade corridor AML/embargo risk screener evaluating origin, up to 5 intermediaries, and destination jurisdictions.",
     priceUsd: 0.06,
@@ -44,6 +46,7 @@ export function registerAmlPack(
 
   registry.register({
     name: "aml_country_risk_batch",
+    title: "Bulk Jurisdiction AML & Embargo Risk Screen",
     description:
       "Bulk deterministic AML and country risk screening for up to 25 ISO 3166-1 alpha-2 jurisdictions in one call ($0.75 flat).",
     priceUsd: 0.75,

@@ -13,6 +13,7 @@ import { CHECKOUT_SUCCESS_CSP, renderCheckoutSuccessPage } from "./checkout_succ
 import { LANDING_PAGE_CSP, renderLandingPage } from "./landing_page.js";
 import { renderLlmsTxt } from "./llms_txt.js";
 import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
+import { PRIVACY_PAGE_CSP, renderPrivacyPage } from "./privacy_page.js";
 import { applySecurityHeaders } from "./security_headers.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
@@ -304,6 +305,21 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       }
       applySecurityHeaders(res, { contentSecurityPolicy: LANDING_PAGE_CSP });
       const html = renderLandingPage(config, registry, snapshotStore.getMetadata());
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/privacy") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      applySecurityHeaders(res, { contentSecurityPolicy: PRIVACY_PAGE_CSP });
+      const html = renderPrivacyPage();
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=300");

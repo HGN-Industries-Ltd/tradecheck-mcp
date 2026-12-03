@@ -41,6 +41,7 @@ describe("renderLandingPage", () => {
       expect(html).toContain("&quot;tradecheck&quot;:");
       expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md");
+      expect(html).toContain('href="/privacy"');
       expect(html).toContain("io.github.HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://api.paidmcp.dev/mcp");
@@ -147,6 +148,7 @@ describe("renderLandingPage", () => {
       for (const output of [html, llms]) {
         expect(output).toContain("TradeCheck MCP");
         expect(output).toContain("HGN Industries Ltd");
+        expect(output).toContain("/privacy");
         expect(output).toContain("Bearer tradecheck_trial");
         expect(output).toContain("Authorization: Bearer pmcp_live_");
         expect(output).toContain("https://buy.stripe.com/pro_29_mo");

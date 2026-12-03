@@ -72,6 +72,7 @@ export function registerTariffPack(
 ): void {
   registry.register<TariffLookupInput, TariffLookupOutput>({
     name: "tariff_lookup",
+    title: "UK & US Customs Tariff Lookup",
     description:
       "Deterministic UK Global Online Tariff (10-digit commodity) and USITC HTS lookup returning MFN duty, VAT, preferential rates, and Section 301/232 remedies.",
     priceUsd: 0.03,
@@ -82,6 +83,7 @@ export function registerTariffPack(
 
   registry.register<FreightLandedCostInput, FreightLandedCostOutput>({
     name: "freight_landed_cost",
+    title: "UK & US Freight Landed Cost Calculator",
     description:
       "Deterministic UK/US landed cost calculator in integer minor units covering CIF/FOB valuation, £135 UK de minimis, VAT, preferential rates, Section 301/232 stacking, US MPF, and Ocean HMF.",
     priceUsd: 0.07,
@@ -92,6 +94,7 @@ export function registerTariffPack(
 
   registry.register<TariffLookupBatchInput, TariffLookupBatchOutput>({
     name: "tariff_lookup_batch",
+    title: "Bulk UK & US Customs Tariff Lookup",
     description:
       "Bulk deterministic UK Global Online Tariff and USITC HTS lookup for up to 25 commodity codes in one call ($0.75 flat = $0.03/code at max batch; Stripe MPP and x402 native).",
     priceUsd: 0.75,
@@ -102,6 +105,7 @@ export function registerTariffPack(
 
   registry.register<FreightLandedCostBatchInput, FreightLandedCostBatchOutput>({
     name: "freight_landed_cost_batch",
+    title: "Bulk UK & US Freight Landed Cost Calculator",
     description:
       "Bulk deterministic UK/US landed cost calculator for up to 20 shipments in one call ($1.00 flat = $0.05/shipment at max batch; Stripe MPP and x402 native) with per-row error isolation.",
     priceUsd: 1.0,

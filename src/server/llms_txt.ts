@@ -58,6 +58,7 @@ export function renderLlmsTxt(
     "",
     "## Endpoints",
     `- \`GET ${baseUrl}/\` — Human-readable service overview, tool catalog & MCP client quickstart`,
+    `- \`GET ${baseUrl}/privacy\` — Privacy Policy & zero-PII data handling notice (HGN Industries Ltd)`,
     `- \`GET ${baseUrl}/health\` — Unauthenticated liveness & snapshot checksum metadata`,
     `- \`GET ${baseUrl}/llms.txt\` — Machine-readable discovery manifest (Stripe Directory & agent hosts)`,
     `- \`POST ${baseUrl}/mcp\` — Streamable HTTP MCP transport (\`initialize\`, \`ping\`, \`tools/list\` are free; \`tools/call\` is payment-gated via HTTP 402)`,

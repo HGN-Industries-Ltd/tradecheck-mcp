@@ -25,19 +25,31 @@ export class InvalidToolDefinitionError extends Error {
 }
 
 export interface ToolAnnotations {
+  readonly title?: string;
   readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
   readonly idempotentHint: boolean;
   readonly openWorldHint: boolean;
 }
 
-const DEFAULT_ANNOTATIONS: ToolAnnotations = Object.freeze({
+const DEFAULT_ANNOTATIONS: Omit<ToolAnnotations, "title"> = Object.freeze({
   readOnlyHint: true,
+  destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
 });
 
+function formatDefaultToolTitle(name: string): string {
+  return name
+    .split("_")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+    .join(" ");
+}
+
 export interface ToolDefinition<TInput, TOutput> {
   readonly name: string;
+  readonly title?: string;
   readonly description: string;
   readonly priceUsd: number;
   readonly packId?: PackId;
@@ -48,6 +60,7 @@ export interface ToolDefinition<TInput, TOutput> {
 
 export interface ToolDescriptor {
   readonly name: string;
+  readonly title: string;
   readonly description: string;
   readonly priceUsd: number;
   readonly packId: PackId | "custom";
@@ -65,6 +78,9 @@ export class DeterministicToolRegistry {
         `Tool name '${tool.name}' must match ${TOOL_NAME_PATTERN.source}.`
       );
     }
+    if (tool.title !== undefined && tool.title.trim().length === 0) {
+      throw new InvalidToolDefinitionError(`Tool '${key}' title must not be empty.`);
+    }
     if (tool.description.trim().length === 0) {
       throw new InvalidToolDefinitionError(`Tool '${key}' description must not be empty.`);
     }
@@ -76,10 +92,20 @@ export class DeterministicToolRegistry {
     if (this.tools.has(key)) {
       throw new DuplicateToolError(key);
     }
+    const resolvedTitle =
+      tool.title?.trim() ?? tool.annotations?.title?.trim() ?? formatDefaultToolTitle(key);
+    const resolvedAnnotations: ToolAnnotations = Object.freeze({
+      title: resolvedTitle,
+      readOnlyHint: tool.annotations?.readOnlyHint ?? DEFAULT_ANNOTATIONS.readOnlyHint,
+      destructiveHint: tool.annotations?.destructiveHint ?? DEFAULT_ANNOTATIONS.destructiveHint,
+      idempotentHint: tool.annotations?.idempotentHint ?? DEFAULT_ANNOTATIONS.idempotentHint,
+      openWorldHint: tool.annotations?.openWorldHint ?? DEFAULT_ANNOTATIONS.openWorldHint,
+    });
     const normalized: ToolDefinition<unknown, unknown> = {
       ...(tool as ToolDefinition<unknown, unknown>),
       name: key,
-      annotations: tool.annotations ?? DEFAULT_ANNOTATIONS,
+      title: resolvedTitle,
+      annotations: resolvedAnnotations,
     };
     this.tools.set(key, normalized);
   }
@@ -113,13 +139,17 @@ export class DeterministicToolRegistry {
   listTools(): readonly ToolDescriptor[] {
     return Array.from(this.tools.values())
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        priceUsd: tool.priceUsd,
-        packId: tool.packId ?? "custom",
-        annotations: tool.annotations ?? DEFAULT_ANNOTATIONS,
-        inputSchema: tool.inputSchema,
-      }));
+      .map((tool) => {
+        const title = tool.title ?? formatDefaultToolTitle(tool.name);
+        return {
+          name: tool.name,
+          title,
+          description: tool.description,
+          priceUsd: tool.priceUsd,
+          packId: tool.packId ?? "custom",
+          annotations: tool.annotations ?? { title, ...DEFAULT_ANNOTATIONS },
+          inputSchema: tool.inputSchema,
+        };
+      });
   }
 }

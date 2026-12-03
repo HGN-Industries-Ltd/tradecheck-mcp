@@ -24,10 +24,13 @@ function toMcpInputSchema(schema: Record<string, unknown>): {
 
 interface CachedMcpToolDescriptor {
   readonly name: string;
+  readonly title: string;
   readonly description: string;
   readonly inputSchema: ReturnType<typeof toMcpInputSchema>;
   readonly annotations: {
+    readonly title: string;
     readonly readOnlyHint: boolean;
+    readonly destructiveHint: boolean;
     readonly idempotentHint: boolean;
     readonly openWorldHint: boolean;
   };
@@ -48,12 +51,15 @@ export function getCachedMcpTools(
   }
   const tools: CachedMcpToolDescriptor[] = registry.listTools().map((tool) => ({
     name: tool.name,
+    title: tool.title,
     description: `[${tool.packId} | $${tool.priceUsd.toFixed(2)}/call] ${tool.description}`,
     inputSchema: toMcpInputSchema(
       z.toJSONSchema(tool.inputSchema, { target: "draft-7" }) as Record<string, unknown>
     ),
     annotations: {
+      title: tool.title,
       readOnlyHint: tool.annotations.readOnlyHint,
+      destructiveHint: tool.annotations.destructiveHint,
       idempotentHint: tool.annotations.idempotentHint,
       openWorldHint: tool.annotations.openWorldHint,
     },

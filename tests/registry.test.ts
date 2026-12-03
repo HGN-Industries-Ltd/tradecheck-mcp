@@ -35,20 +35,34 @@ describe("DeterministicToolRegistry extended contracts", () => {
 
     const listed = registry.listTools();
     expect(listed.map((item) => item.name)).toEqual(["alpha_tool", "zeta_tool"]);
+    expect(listed[0]?.title).toBe("Alpha Tool");
     expect(listed[0]?.annotations).toEqual({
+      title: "Alpha Tool",
       readOnlyHint: true,
+      destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
     });
   });
 
-  it("rejects invalid names, empty descriptions, non-positive prices, and duplicates", () => {
+  it("rejects invalid names, empty descriptions, empty titles, non-positive prices, and duplicates", () => {
     const registry = new DeterministicToolRegistry();
     const schema = z.object({}).strict();
 
     expect(() =>
       registry.register({
         name: "Invalid-Name",
+        description: "desc",
+        priceUsd: 0.03,
+        inputSchema: schema,
+        execute: () => ({}),
+      })
+    ).toThrow(InvalidToolDefinitionError);
+
+    expect(() =>
+      registry.register({
+        name: "valid_tool",
+        title: "   ",
         description: "desc",
         priceUsd: 0.03,
         inputSchema: schema,

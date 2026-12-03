@@ -25,6 +25,7 @@ export function registerValidatePack(
 
   registry.register<ValidateOpenApiInput, ValidateOpenApiOutput>({
     name: "validate_openapi_31",
+    title: "OpenAPI 3.1.0 Specification Validator",
     description:
       "Deterministic OpenAPI 3.1.0 validator using JSON Schema Draft 2020-12 plus duplicate operationId, local $ref pointer, 2xx response, and security scheme checks.",
     priceUsd: 0.03,
@@ -35,6 +36,7 @@ export function registerValidatePack(
 
   registry.register<ValidateFhirUkCoreInput, ValidateFhirUkCoreOutput>({
     name: "validate_fhir_ukcore",
+    title: "HL7 FHIR R4 & NHS UK Core Validator",
     description:
       "Deterministic HL7 FHIR R4 and NHS England UK Core validator checking Mod-11 NHS Numbers, ODS codes, SDS/GMC/NMC practitioner identifiers, and SNOMED CT/dm+d codings.",
     priceUsd: 0.06,

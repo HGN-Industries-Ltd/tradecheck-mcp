@@ -525,7 +525,7 @@ export function renderLandingPage(
 
     <footer>
       <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code> &middot; HGN Industries Ltd</span>
-      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
+      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
     </footer>
   </div>
 </body>
