@@ -73,6 +73,10 @@ const EnvSchema = z
     SNAPSHOT_SQLITE_PATH: z.string().trim().min(1).default("data/paidmcp.sqlite"),
     SNAPSHOT_MANIFEST_PATH: z.string().trim().min(1).default("data/snapshot_manifest.json"),
     GCS_SNAPSHOT_BUCKET: optionalTrimmedString,
+    GCS_SNAPSHOT_REFRESH_INTERVAL_MS: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.coerce.number().int().min(0).default(3_600_000)
+    ),
     GCS_LEDGER_BUCKET: optionalTrimmedString,
     LEDGER_LOCAL_PATH: z.string().trim().min(1).default("/tmp/paidmcp_ledger.jsonl"),
     X402_RECEIVER_ADDRESS: optionalTrimmedString,

@@ -233,6 +233,28 @@ describe("loadConfig", () => {
       "0x1111111111111111111111111111111111111111"
     );
   });
+
+  it("parses GCS_SNAPSHOT_REFRESH_INTERVAL_MS with a 1-hour default and validates bounds", () => {
+    expect(loadConfig({ HTTP_MAX_RETRIES: "0" }).GCS_SNAPSHOT_REFRESH_INTERVAL_MS).toBe(3_600_000);
+    expect(
+      loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "  " })
+        .GCS_SNAPSHOT_REFRESH_INTERVAL_MS
+    ).toBe(3_600_000);
+    expect(
+      loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "0" })
+        .GCS_SNAPSHOT_REFRESH_INTERVAL_MS
+    ).toBe(0);
+    expect(
+      loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "60000" })
+        .GCS_SNAPSHOT_REFRESH_INTERVAL_MS
+    ).toBe(60_000);
+    expect(() =>
+      loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "-1" })
+    ).toThrow();
+    expect(() =>
+      loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "1.5" })
+    ).toThrow();
+  });
 });
 
 describe("DeterministicToolRegistry", () => {

@@ -322,3 +322,213 @@ describe("GcsSnapshotRefresher", () => {
     }
   });
 });
+
+describe("GcsSnapshotRefresher.startPeriodicSync", () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const dir of dirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function setupLocalStore(prefix: string): {
+    dir: string;
+    localDb: string;
+    localManifest: string;
+    store: ReadOnlySnapshotStore;
+  } {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    dirs.push(dir);
+    const localDb = join(dir, "active.sqlite");
+    const localManifest = join(dir, "active.manifest.json");
+    copyFileSync(FIXTURE_DB, localDb);
+    copyFileSync(FIXTURE_MANIFEST, localManifest);
+    return { dir, localDb, localManifest, store: ReadOnlySnapshotStore.open(localDb, localManifest) };
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  it("throws RangeError synchronously for non-positive or non-finite intervals", () => {
+    const { localDb, localManifest, store } = setupLocalStore("paidmcp-periodic-bounds-");
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText: vi.fn<GcsSnapshotSource["downloadText"]>(),
+          downloadToFile: vi.fn<GcsSnapshotSource["downloadToFile"]>(),
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+      });
+
+      for (const badInterval of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(() => refresher.startPeriodicSync(badInterval)).toThrow(RangeError);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("runs an immediate boot sync and swaps when a newer snapshot appears on a later tick", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { dir, localDb, localManifest, store } = setupLocalStore("paidmcp-periodic-swap-");
+    const baseMs = Date.parse(store.getMetadata().builtAtUtc);
+    const alt = createAlternateSnapshot(dir, "periodic", new Date(baseMs + 3_600_000).toISOString());
+    let currentManifestText = readFileSync(FIXTURE_MANIFEST, "utf8");
+
+    const onSynced = vi.fn();
+    const onError = vi.fn();
+    let stop: (() => void) | undefined;
+
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText: vi.fn(async () => currentManifestText),
+          downloadToFile: vi.fn(async (_obj, dest) => {
+            copyFileSync(alt.sqlitePath, dest);
+          }),
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+
+      stop = refresher.startPeriodicSync(60_000, { onSynced, onError });
+      await flushMicrotasks();
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(onSynced).toHaveBeenCalledTimes(1);
+      expect(onSynced).toHaveBeenLastCalledWith({
+        updated: false,
+        activeSha256: store.getMetadata().sqliteSha256,
+      });
+
+      currentManifestText = alt.manifestText;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(onSynced).toHaveBeenCalledTimes(2);
+      });
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(onSynced).toHaveBeenLastCalledWith({
+        updated: true,
+        activeSha256: alt.sha256,
+      });
+      expect(store.getMetadata().sqliteSha256).toBe(alt.sha256);
+    } finally {
+      stop?.();
+      store.close();
+    }
+  });
+
+  it("reports transient tick failures via onError and recovers on the next tick", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { dir, localDb, localManifest, store } = setupLocalStore("paidmcp-periodic-err-");
+    const baseMs = Date.parse(store.getMetadata().builtAtUtc);
+    const alt = createAlternateSnapshot(dir, "recover", new Date(baseMs + 3_600_000).toISOString());
+
+    const downloadText = vi
+      .fn<GcsSnapshotSource["downloadText"]>()
+      .mockRejectedValueOnce(new Error("transient network error"))
+      .mockResolvedValueOnce(alt.manifestText);
+    const onSynced = vi.fn();
+    const onError = vi.fn();
+    let stop: (() => void) | undefined;
+
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText,
+          downloadToFile: vi.fn(async (_obj, dest) => {
+            copyFileSync(alt.sqlitePath, dest);
+          }),
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+
+      stop = refresher.startPeriodicSync(60_000, { onSynced, onError });
+      await flushMicrotasks();
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+      expect(onSynced).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(onSynced).toHaveBeenCalledTimes(1);
+      });
+
+      expect(onSynced).toHaveBeenLastCalledWith({
+        updated: true,
+        activeSha256: alt.sha256,
+      });
+    } finally {
+      stop?.();
+      store.close();
+    }
+  });
+
+  it("does not overlap ticks while an earlier sync is still in flight and stops cleanly", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { dir, localDb, localManifest, store } = setupLocalStore("paidmcp-periodic-overlap-");
+    const initialSha = store.getMetadata().sqliteSha256;
+    const fixtureManifestText = readFileSync(FIXTURE_MANIFEST, "utf8");
+
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const downloadText = vi
+      .fn<GcsSnapshotSource["downloadText"]>()
+      .mockImplementationOnce(async () => {
+        await gate;
+        return fixtureManifestText;
+      })
+      .mockImplementation(async () => fixtureManifestText);
+    const onSynced = vi.fn();
+    const onError = vi.fn();
+    let stop: (() => void) | undefined;
+
+    try {
+      const refresher = new GcsSnapshotRefresher({
+        source: {
+          downloadText,
+          downloadToFile: vi.fn<GcsSnapshotSource["downloadToFile"]>(),
+        },
+        store,
+        targetSqlitePath: localDb,
+        targetManifestPath: localManifest,
+        stagingDir: join(dir, "staging"),
+      });
+
+      stop = refresher.startPeriodicSync(60_000, { onSynced, onError });
+      expect(downloadText).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(downloadText).toHaveBeenCalledTimes(1);
+      expect(onSynced).not.toHaveBeenCalled();
+
+      releaseFirst();
+      await flushMicrotasks();
+      expect(onSynced).toHaveBeenCalledTimes(1);
+      expect(onSynced).toHaveBeenLastCalledWith({ updated: false, activeSha256: initialSha });
+
+      stop();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(downloadText).toHaveBeenCalledTimes(1);
+    } finally {
+      stop?.();
+      store.close();
+    }
+  });
+});

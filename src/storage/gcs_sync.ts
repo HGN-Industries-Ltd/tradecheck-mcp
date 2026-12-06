@@ -48,6 +48,11 @@ export interface SnapshotSyncResult {
   readonly activeSha256: string;
 }
 
+export interface PeriodicSnapshotSyncCallbacks {
+  readonly onSynced?: (result: SnapshotSyncResult) => void;
+  readonly onError?: (err: unknown) => void;
+}
+
 export class GcsSnapshotRefresher {
   private readonly source: GcsSnapshotSource;
   private readonly store: ReadOnlySnapshotStore;
@@ -84,6 +89,52 @@ export class GcsSnapshotRefresher {
     });
     this.syncPromise = inFlight;
     return inFlight;
+  }
+
+  startPeriodicSync(
+    intervalMs: number,
+    callbacks: PeriodicSnapshotSyncCallbacks = {}
+  ): () => void {
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+      throw new RangeError(
+        "GCS snapshot refresh interval must be a positive finite number of milliseconds."
+      );
+    }
+
+    let stopped = false;
+    let inFlight = false;
+
+    const runTick = (): void => {
+      if (stopped || inFlight) {
+        return;
+      }
+      inFlight = true;
+      void this.syncOnce()
+        .then(
+          (result) => {
+            if (!stopped) {
+              callbacks.onSynced?.(result);
+            }
+          },
+          (err: unknown) => {
+            if (!stopped) {
+              callbacks.onError?.(err);
+            }
+          }
+        )
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    runTick();
+    const timer = setInterval(runTick, intervalMs);
+    timer.unref();
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }
 
   private async executeSyncOnce(): Promise<SnapshotSyncResult> {

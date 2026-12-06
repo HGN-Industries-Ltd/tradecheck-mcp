@@ -19,6 +19,7 @@ import { createFirestoreMppxStore } from "../payments/mppx_firestore_store.js";
 import {
   GcsSnapshotRefresher,
   createZeroRetryGcsSnapshotSource,
+  type SnapshotSyncResult,
 } from "../storage/gcs_sync.js";
 import { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import { createPaidMcpHttpServer } from "./http_server.js";
@@ -29,6 +30,7 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
     config.SNAPSHOT_SQLITE_PATH,
     config.SNAPSHOT_MANIFEST_PATH
   );
+  let stopSnapshotSync: (() => void) | undefined;
   if (config.GCS_SNAPSHOT_BUCKET) {
     const refresher = new GcsSnapshotRefresher({
       source: createZeroRetryGcsSnapshotSource(config.GCS_SNAPSHOT_BUCKET),
@@ -36,12 +38,32 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
       targetSqlitePath: config.SNAPSHOT_SQLITE_PATH,
       targetManifestPath: config.SNAPSHOT_MANIFEST_PATH,
     });
-    void refresher.syncOnce().catch((err: unknown) => {
+    const onSynced = (result: SnapshotSyncResult): void => {
+      if (result.updated) {
+        const meta = snapshotStore.getMetadata();
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "gcs_snapshot_synced",
+            snapshotSha256: result.activeSha256,
+            builtAtUtc: meta.builtAtUtc,
+          })}\n`
+        );
+      }
+    };
+    const onError = (err: unknown): void => {
       const message = err instanceof Error ? err.message : String(err);
       process.stderr.write(
         `${JSON.stringify({ event: "gcs_snapshot_sync_failed", message })}\n`
       );
-    });
+    };
+    if (config.GCS_SNAPSHOT_REFRESH_INTERVAL_MS > 0) {
+      stopSnapshotSync = refresher.startPeriodicSync(
+        config.GCS_SNAPSHOT_REFRESH_INTERVAL_MS,
+        { onSynced, onError }
+      );
+    } else {
+      void refresher.syncOnce().then(onSynced, onError);
+    }
   }
   const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
   const ledger = new AppendOnlySettlementLedger(
@@ -128,6 +150,7 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
   server.keepAliveTimeout = 5_000;
 
   const shutdown = (): void => {
+    stopSnapshotSync?.();
     server.close(() => {
       snapshotStore.close();
       process.exit(0);
