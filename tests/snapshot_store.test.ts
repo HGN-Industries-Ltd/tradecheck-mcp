@@ -298,4 +298,31 @@ describe("ReadOnlySnapshotStore", () => {
       store.close();
     }
   });
+
+  it("summarizes CBAM CN rule counts and sample entries by sector", () => {
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const summaries = store.listCbamSectorSummaries();
+      expect(summaries.length).toBe(6);
+
+      const cement = summaries.find((s) => s.sector === "CEMENT");
+      expect(cement).toBeDefined();
+      expect(cement?.ukInScopeCount).toBe(6);
+      expect(cement?.euInScopeCount).toBe(6);
+      expect(cement?.sampleCnCode).toMatch(/^\d{8}$/);
+      expect(cement?.sampleDescription.length).toBeGreaterThan(0);
+
+      for (const sector of ["ALUMINIUM", "FERTILISERS", "HYDROGEN", "IRON_AND_STEEL"] as const) {
+        const entry = summaries.find((s) => s.sector === sector);
+        expect(entry?.ukInScopeCount).toBeGreaterThan(0);
+      }
+
+      const electricity = summaries.find((s) => s.sector === "ELECTRICITY");
+      expect(electricity).toBeDefined();
+      expect(electricity?.ukInScopeCount).toBe(0);
+      expect(electricity?.euInScopeCount).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
 });

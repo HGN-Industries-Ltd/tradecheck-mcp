@@ -129,6 +129,17 @@ export interface CbamCnRuleRecord {
   readonly effectiveFrom: string;
 }
 
+export interface CbamSectorSummary {
+  readonly sector: CbamSector;
+  readonly totalCodes: number;
+  readonly ukInScopeCount: number;
+  readonly euInScopeCount: number;
+  readonly minUkDefaultTco2e: number | null;
+  readonly maxUkDefaultTco2e: number | null;
+  readonly sampleCnCode: string;
+  readonly sampleDescription: string;
+}
+
 export type AmlFatfStatus = "BLACK_LIST" | "GREY_LIST" | "NONE";
 export type AmlEuTaxStatus = "ANNEX_I_BLACKLIST" | "ANNEX_II_GREYLIST" | "NONE";
 
@@ -572,6 +583,48 @@ export class ReadOnlySnapshotStore {
       statutorySource: String(row["statutory_source"]),
       effectiveFrom: String(row["effective_from"]),
     };
+  }
+
+  listCbamSectorSummaries(): readonly CbamSectorSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT agg.sector,
+                agg.total_codes,
+                agg.uk_in_scope_count,
+                agg.eu_in_scope_count,
+                agg.min_uk_default,
+                agg.max_uk_default,
+                sample.cn_code AS sample_cn_code,
+                sample.description AS sample_description
+         FROM (
+           SELECT sector,
+                  COUNT(*) AS total_codes,
+                  SUM(uk_cbam_in_scope) AS uk_in_scope_count,
+                  SUM(eu_cbam_in_scope) AS eu_in_scope_count,
+                  MIN(uk_default_tco2e_per_tonne) AS min_uk_default,
+                  MAX(uk_default_tco2e_per_tonne) AS max_uk_default,
+                  MIN(cn_code) AS sample_cn_code
+           FROM cbam_cn_rules
+           GROUP BY sector
+         ) AS agg
+         INNER JOIN cbam_cn_rules AS sample
+           ON sample.cn_code = agg.sample_cn_code
+         ORDER BY agg.uk_in_scope_count DESC, agg.sector ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((row) => ({
+      sector: String(row["sector"]) as CbamSector,
+      totalCodes: Number(row["total_codes"]),
+      ukInScopeCount: Number(row["uk_in_scope_count"]),
+      euInScopeCount: Number(row["eu_in_scope_count"]),
+      minUkDefaultTco2e:
+        row["min_uk_default"] === null ? null : Number(row["min_uk_default"]),
+      maxUkDefaultTco2e:
+        row["max_uk_default"] === null ? null : Number(row["max_uk_default"]),
+      sampleCnCode: String(row["sample_cn_code"]),
+      sampleDescription: String(row["sample_description"]),
+    }));
   }
 
   getAmlCountryRisk(iso2: string): AmlCountryRiskRecord | null {

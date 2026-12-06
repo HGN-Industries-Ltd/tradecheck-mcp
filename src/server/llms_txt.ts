@@ -58,6 +58,8 @@ export function renderLlmsTxt(
     "",
     "## Endpoints",
     `- \`GET ${baseUrl}/\` — Human-readable service overview, tool catalog & MCP client quickstart`,
+    `- \`GET ${baseUrl}/try\` — Interactive browser sandbox (zero-JS live compliance checks, 5 free calls/day)`,
+    `- \`GET ${baseUrl}/uk-cbam-2027\` — UK CBAM 2027 statutory CN code scope & embedded emissions checker (570 HMRC Force-of-Law codes)`,
     `- \`GET ${baseUrl}/privacy\` — Privacy Policy & zero-PII data handling notice (HGN Industries Ltd)`,
     `- \`GET ${baseUrl}/health\` — Unauthenticated liveness & snapshot checksum metadata`,
     `- \`GET ${baseUrl}/llms.txt\` — Machine-readable discovery manifest (Stripe Directory & agent hosts)`,

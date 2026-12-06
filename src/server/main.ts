@@ -143,6 +143,7 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
     snapshotStore,
     ...(paymentGate ? { paymentGate } : {}),
     ...(apiKeyStore ? { apiKeyStore } : {}),
+    ...(freeTrialStore ? { freeTrialStore } : {}),
     ...(welcomeEmailSender ? { welcomeEmailSender } : {}),
   });
   server.headersTimeout = 10_000;

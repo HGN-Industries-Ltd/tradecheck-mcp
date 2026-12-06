@@ -297,7 +297,7 @@ const landingPageRenderCache = new WeakMap<
   WeakMap<DeterministicToolRegistry, { readonly cacheKey: string; readonly html: string }>
 >();
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -306,7 +306,7 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function safeExternalHref(rawUrl: string | undefined): string | null {
+export function safeExternalHref(rawUrl: string | undefined): string | null {
   if (!rawUrl) {
     return null;
   }
@@ -321,13 +321,25 @@ function safeExternalHref(rawUrl: string | undefined): string | null {
   }
 }
 
+export function buildCursorInstallHref(config: AppConfig): string {
+  const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  const payload = {
+    url: `${baseUrl}/mcp`,
+    ...(config.FREE_TRIAL_DAILY_LIMIT > 0
+      ? { headers: { Authorization: "Bearer tradecheck_trial" } }
+      : {}),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=tradecheck&config=${encodeURIComponent(encoded)}`;
+}
+
 export function renderLandingPage(
   config: AppConfig,
   registry: DeterministicToolRegistry,
   snapshot: SnapshotManifest
 ): string {
   const tools = registry.listTools();
-  const cacheKey = `${snapshot.schemaVersion}|${snapshot.builtAtUtc}|${snapshot.sqliteSha256}|${tools.length}`;
+  const cacheKey = `${snapshot.schemaVersion}|${snapshot.builtAtUtc}|${snapshot.sqliteSha256}|${tools.length}|${config.FREE_TRIAL_DAILY_LIMIT}`;
   let byRegistry = landingPageRenderCache.get(config);
   const existing = byRegistry?.get(registry);
   if (existing && existing.cacheKey === cacheKey) {
@@ -336,6 +348,7 @@ export function renderLandingPage(
 
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const mcpUrl = `${baseUrl}/mcp`;
+  const cursorInstallHref = buildCursorInstallHref(config);
   const checkoutHref = safeExternalHref(config.STRIPE_CHECKOUT_URL);
   const creditPackHref = safeExternalHref(config.STRIPE_CREDIT_PACK_URL);
   const stripeActive = Boolean(config.STRIPE_PROFILE_ID && config.STRIPE_SECRET_KEY);
@@ -454,6 +467,7 @@ export function renderLandingPage(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</title>
   <meta name="description" content="TradeCheck MCP by HGN Industries Ltd — zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
+  <link rel="canonical" href="${escapeHtml(baseUrl)}/">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${LANDING_PAGE_CSS}</style>
@@ -466,11 +480,13 @@ export function renderLandingPage(
       <h1>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</h1>
       <p class="lead">By HGN Industries Ltd &mdash; deterministic UK/US customs tariffs, UK/EU CBAM 2027 (570 live HMRC CN codes), AML country/corridor risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, and England GPDO calculators backed by SHA-256 verified SQLite snapshots.</p>
       <div class="actions">
-        <a class="btn btn-primary" href="/llms.txt">Read /llms.txt</a>
-        <a class="btn" href="/health">Health &amp; Checksum</a>
+        <a class="btn btn-primary" href="/try">Try Live Demo (Free)</a>
+        <a class="btn" href="/uk-cbam-2027">UK CBAM 2027 Checker</a>
+        <a class="btn" href="${escapeHtml(cursorInstallHref)}">Add to Cursor</a>
         ${checkoutCta}
         ${creditPackCta}
-        <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub Repository</a>
+        <a class="btn" href="/llms.txt">Read /llms.txt</a>
+        <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub</a>
       </div>
     </header>
 
@@ -509,6 +525,10 @@ export function renderLandingPage(
 
       <section id="connect" aria-labelledby="connect-heading">
         <h2 id="connect-heading">Connect an MCP Client</h2>
+        <div class="actions">
+          <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
+          <a class="btn" href="/try">Open Browser Sandbox</a>
+        </div>
         <div class="snippets">
           <div>
             <div class="snippet-label">MCP Client Configuration (Streamable HTTP)</div>
@@ -525,7 +545,7 @@ export function renderLandingPage(
 
     <footer>
       <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code> &middot; HGN Industries Ltd</span>
-      <span><a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
+      <span><a href="/try">Live Sandbox</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
     </footer>
   </div>
 </body>

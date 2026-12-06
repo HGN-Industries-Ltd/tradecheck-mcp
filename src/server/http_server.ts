@@ -6,17 +6,28 @@ import { fileURLToPath } from "node:url";
 import type { AppConfig, PackId } from "../config.js";
 import type { ApiKeyStore } from "../payments/api_key_store.js";
 import type { WelcomeEmailSender } from "../payments/key_email_sender.js";
+import type { FreeTrialStore } from "../payments/free_trial_store.js";
+import { extractClientIp } from "../payments/free_trial_store.js";
 import { handleStripeWebhook } from "../payments/stripe_webhook.js";
-import type { ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
+import { SnapshotMissError, type ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
+import { CBAM_PAGE_CSP, parseCbamFormParams, renderCbamPage } from "./cbam_page.js";
 import { CHECKOUT_SUCCESS_CSP, renderCheckoutSuccessPage } from "./checkout_success_page.js";
 import { LANDING_PAGE_CSP, renderLandingPage } from "./landing_page.js";
 import { renderLlmsTxt } from "./llms_txt.js";
 import { getCachedMcpTools, handleStatelessMcpRequest } from "./mcp_adapter.js";
+import {
+  PLAYGROUND_PAGE_CSP,
+  type SandboxExecutionState,
+  parsePlaygroundFormParams,
+  renderPlaygroundPage,
+} from "./playground_page.js";
 import { PRIVACY_PAGE_CSP, renderPrivacyPage } from "./privacy_page.js";
 import { applySecurityHeaders } from "./security_headers.js";
+import { renderRobotsTxt, renderSitemapXml } from "./seo.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
+const MAX_FORM_BODY_BYTES = 4096;
 const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_(?:test_|live_)?[a-zA-Z0-9_]{8,128}$/;
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../public");
@@ -61,6 +72,7 @@ export interface PaidMcpServerDeps {
   readonly snapshotStore: ReadOnlySnapshotStore;
   readonly paymentGate?: PaymentGateHandler;
   readonly apiKeyStore?: ApiKeyStore;
+  readonly freeTrialStore?: FreeTrialStore;
   readonly welcomeEmailSender?: WelcomeEmailSender;
 }
 
@@ -78,12 +90,15 @@ class RequestAbortedError extends Error {
   }
 }
 
-function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
+function readBoundedBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_MCP_BODY_BYTES
+): Promise<Buffer> {
   const rawContentLength = req.headers["content-length"];
   if (rawContentLength !== undefined) {
     const headerValue = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
     const parsedLength = headerValue !== undefined ? Number(headerValue.trim()) : Number.NaN;
-    if (Number.isFinite(parsedLength) && parsedLength > MAX_MCP_BODY_BYTES) {
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
       return Promise.reject(new PayloadTooLargeError());
     }
   }
@@ -107,7 +122,7 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
       }
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       totalBytes += buf.byteLength;
-      if (totalBytes > MAX_MCP_BODY_BYTES) {
+      if (totalBytes > maxBytes) {
         settled = true;
         chunks.length = 0;
         cleanup();
@@ -209,7 +224,15 @@ function extractToolCallName(parsedBody: unknown): string | null {
 }
 
 export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
-  const { config, registry, snapshotStore, paymentGate, apiKeyStore, welcomeEmailSender } = deps;
+  const {
+    config,
+    registry,
+    snapshotStore,
+    paymentGate,
+    apiKeyStore,
+    freeTrialStore,
+    welcomeEmailSender,
+  } = deps;
 
   if (config.NODE_ENV === "production" && !paymentGate) {
     throw new Error("Production mode requires a configured paymentGate.");
@@ -324,6 +347,89 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=300");
       res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/robots.txt") {
+      applySecurityHeaders(res);
+      if (method !== "GET" && method !== "HEAD") {
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      const robotsTxt = renderRobotsTxt(config);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : robotsTxt);
+      return;
+    }
+
+    if (pathname === "/sitemap.xml") {
+      applySecurityHeaders(res);
+      if (method !== "GET" && method !== "HEAD") {
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      const sitemapXml = renderSitemapXml(config, snapshotStore.getMetadata());
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : sitemapXml);
+      return;
+    }
+
+    if (pathname === "/try" || pathname === "/uk-cbam-2027") {
+      const csp = pathname === "/uk-cbam-2027" ? CBAM_PAGE_CSP : PLAYGROUND_PAGE_CSP;
+      if (method === "GET" || method === "HEAD") {
+        applySecurityHeaders(res, { contentSecurityPolicy: csp });
+        const meta = snapshotStore.getMetadata();
+        const html =
+          pathname === "/uk-cbam-2027"
+            ? renderCbamPage({
+                config,
+                snapshot: meta,
+                sectorSummaries: snapshotStore.listCbamSectorSummaries(),
+                state: { kind: "idle" },
+                formValues: {},
+              })
+            : renderPlaygroundPage({
+                config,
+                snapshot: meta,
+                state: { kind: "idle" },
+                formValues: {},
+              });
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=300");
+        res.end(method === "HEAD" ? undefined : html);
+        return;
+      }
+      if (method !== "POST") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD, POST" });
+        return;
+      }
+      await handleMeteredBrowserForm(req, res, {
+        csp,
+        parseForm: pathname === "/uk-cbam-2027" ? parseCbamFormParams : parsePlaygroundFormParams,
+        renderPage: (state, formValues) => {
+          const meta = snapshotStore.getMetadata();
+          return pathname === "/uk-cbam-2027"
+            ? renderCbamPage({
+                config,
+                snapshot: meta,
+                sectorSummaries: snapshotStore.listCbamSectorSummaries(),
+                state,
+                formValues,
+              })
+            : renderPlaygroundPage({
+                config,
+                snapshot: meta,
+                state,
+                formValues,
+              });
+        },
+      });
       return;
     }
 
@@ -653,5 +759,112 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
 
     applySecurityHeaders(res, { noStore: true });
     sendJson(res, 404, { error: "not_found", path: pathname });
+  }
+
+  async function handleMeteredBrowserForm(
+    req: IncomingMessage,
+    res: ServerResponse,
+    options: {
+      readonly csp: string;
+      readonly parseForm: (params: URLSearchParams) => {
+        readonly toolName: string;
+        readonly rawArgs: Record<string, unknown>;
+      };
+      readonly renderPage: (
+        state: SandboxExecutionState,
+        formValues: Readonly<Record<string, string>>
+      ) => string;
+    }
+  ): Promise<void> {
+    applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: options.csp });
+
+    const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+    if (!contentType.startsWith("application/x-www-form-urlencoded")) {
+      sendJson(res, 415, {
+        error: "unsupported_media_type",
+        message: "POST form requires Content-Type: application/x-www-form-urlencoded.",
+      });
+      return;
+    }
+
+    let rawBytes: Buffer;
+    try {
+      rawBytes = await readBoundedBody(req, MAX_FORM_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        sendPayloadTooLarge(req, res, err.message);
+        return;
+      }
+      if (err instanceof RequestAbortedError) {
+        return;
+      }
+      throw err;
+    }
+
+    const params = new URLSearchParams(rawBytes.toString("utf8"));
+    const formValues = Object.fromEntries(params.entries());
+
+    let state: SandboxExecutionState;
+    if (!freeTrialStore || config.FREE_TRIAL_DAILY_LIMIT <= 0) {
+      state = {
+        kind: "disabled",
+        message: "Interactive free sandbox is disabled on this server.",
+      };
+    } else {
+      const { toolName, rawArgs } = options.parseForm(params);
+      if (!registry.has(toolName)) {
+        state = {
+          kind: "validation_error",
+          toolName,
+          message: `Unknown sandbox tool '${toolName}'.`,
+        };
+      } else {
+        const tool = registry.getTool(toolName);
+        const validation = tool.inputSchema.safeParse(rawArgs);
+        if (!validation.success) {
+          const detail =
+            validation.error.issues.map((issue) => issue.message).join("; ") ||
+            validation.error.message;
+          state = { kind: "validation_error", toolName, message: detail };
+        } else {
+          const trial = await freeTrialStore.consumeTrialCall({
+            clientIp: extractClientIp(req),
+            toolName,
+            priceUsd: tool.priceUsd,
+            dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
+            globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
+          });
+          if (!trial.ok) {
+            state = { kind: "quota_exceeded", toolName, message: trial.reason };
+          } else {
+            try {
+              const result = await registry.invoke(toolName, validation.data);
+              state = {
+                kind: "success",
+                toolName,
+                args: validation.data as Record<string, unknown>,
+                result,
+                trialRemaining: trial.trialRemaining,
+                dailyLimit: trial.dailyLimit,
+              };
+            } catch (err: unknown) {
+              if (err instanceof SnapshotMissError) {
+                state = {
+                  kind: "validation_error",
+                  toolName,
+                  message: `No snapshot record found for '${err.lookupKey}' in '${err.domain}'.`,
+                };
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(options.renderPage(state, formValues));
   }
 }

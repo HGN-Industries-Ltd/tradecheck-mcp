@@ -42,6 +42,17 @@ describe("renderLandingPage", () => {
       expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md");
       expect(html).toContain('href="/privacy"');
+      expect(html).toContain('<link rel="canonical" href="https://api.paidmcp.dev/">');
+      expect(html).toContain('href="/try"');
+      expect(html).toContain('href="/uk-cbam-2027"');
+      const cursorMatch = html.match(
+        /href="(cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tradecheck&amp;config=([^"]+))"/
+      );
+      expect(cursorMatch).not.toBeNull();
+      const decodedCursorConfig = JSON.parse(
+        Buffer.from(decodeURIComponent(cursorMatch![2]!), "base64").toString("utf8")
+      ) as { url?: string; headers?: Record<string, string> };
+      expect(decodedCursorConfig).toEqual({ url: "https://api.paidmcp.dev/mcp" });
       expect(html).toContain("io.github.HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp");
       expect(html).toContain("https://api.paidmcp.dev/mcp");
@@ -165,6 +176,21 @@ describe("renderLandingPage", () => {
         expect(output).not.toContain("whsec_NEVER_LEAK_WEBHOOK");
         expect(output).not.toContain("smtp_NEVER_LEAK_PASSWORD");
       }
+
+      expect(llms).toContain("GET https://api.paidmcp.dev/try");
+      expect(llms).toContain("GET https://api.paidmcp.dev/uk-cbam-2027");
+
+      const cursorMatch = html.match(
+        /cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tradecheck&amp;config=([^"]+)/
+      );
+      expect(cursorMatch).not.toBeNull();
+      const trialCursorConfig = JSON.parse(
+        Buffer.from(decodeURIComponent(cursorMatch![1]!), "base64").toString("utf8")
+      ) as { url?: string; headers?: Record<string, string> };
+      expect(trialCursorConfig).toEqual({
+        url: "https://api.paidmcp.dev/mcp",
+        headers: { Authorization: "Bearer tradecheck_trial" },
+      });
     } finally {
       store.close();
     }
