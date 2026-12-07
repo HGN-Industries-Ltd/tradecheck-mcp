@@ -115,6 +115,10 @@ const EnvSchema = z
     DEAD_LETTER_FROM_EMAIL: optionalTrimmedString,
     MCP_MARKETPLACE_API_KEY: optionalTrimmedString,
     MCP_MARKETPLACE_VERIFY_URL: optionalHttpsOrHttpUrl,
+    EDGE_ORIGIN_SECRET: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.string().trim().min(16).optional()
+    ),
   })
   .superRefine((data, ctx) => {
     if (data.HTTP_MAX_RETRIES !== 0) {
@@ -202,6 +206,15 @@ const EnvSchema = z
         }
       }
 
+      if (data.API_KEY_STORE_MODE === "memory") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["API_KEY_STORE_MODE"],
+          message:
+            "Production mode forbids API_KEY_STORE_MODE='memory'; use 'firestore' or 'disabled'.",
+        });
+      }
+
       const hasX402 = Boolean(data.X402_RECEIVER_ADDRESS && data.X402_FACILITATOR_URL);
       const hasStripe = Boolean(
         data.STRIPE_SECRET_KEY &&
@@ -212,7 +225,7 @@ const EnvSchema = z
       const hasMarketplace = Boolean(
         data.MCP_MARKETPLACE_API_KEY && data.MCP_MARKETPLACE_VERIFY_URL
       );
-      const hasBearerApiKeys = data.API_KEY_STORE_MODE !== "disabled";
+      const hasBearerApiKeys = data.API_KEY_STORE_MODE === "firestore";
       if (!hasX402 && !hasStripe && !hasMarketplace && !hasBearerApiKeys) {
         ctx.addIssue({
           code: "custom",

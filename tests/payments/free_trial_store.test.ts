@@ -28,6 +28,17 @@ describe("extractClientIp", () => {
     } as unknown as IncomingMessage;
     expect(extractClientIp(reqSock)).toBe("::ffff:192.0.2.5");
   });
+
+  it("rejects malformed or injected IP headers and falls back safely", () => {
+    const reqBad = {
+      headers: {
+        "x-real-ip": "not an ip! <script>",
+        "x-forwarded-for": `${"a".repeat(70)}, 198.51.100.9`,
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    } as unknown as IncomingMessage;
+    expect(extractClientIp(reqBad)).toBe("127.0.0.1");
+  });
 });
 
 describe("InMemoryFreeTrialStore", () => {

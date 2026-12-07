@@ -255,6 +255,60 @@ describe("loadConfig", () => {
       loadConfig({ HTTP_MAX_RETRIES: "0", GCS_SNAPSHOT_REFRESH_INTERVAL_MS: "1.5" })
     ).toThrow();
   });
+
+  it("forbids API_KEY_STORE_MODE='memory' in production while allowing it in development/test", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+        API_KEY_STORE_MODE: "memory",
+      })
+    ).toThrow(/API_KEY_STORE_MODE.*memory/i);
+
+    expect(
+      loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        API_KEY_STORE_MODE: "memory",
+      }).API_KEY_STORE_MODE
+    ).toBe("memory");
+
+    expect(
+      loadConfig({
+        NODE_ENV: "test",
+        HTTP_MAX_RETRIES: "0",
+        API_KEY_STORE_MODE: "memory",
+      }).API_KEY_STORE_MODE
+    ).toBe("memory");
+
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+        X402_RECEIVER_ADDRESS: "0x1234567890abcdef1234567890abcdef12345678",
+        API_KEY_STORE_MODE: "disabled",
+      }).API_KEY_STORE_MODE
+    ).toBe("disabled");
+  });
+
+  it("parses EDGE_ORIGIN_SECRET optionally and enforces minimum 16-char length when set", () => {
+    expect(loadConfig({ HTTP_MAX_RETRIES: "0" }).EDGE_ORIGIN_SECRET).toBeUndefined();
+    expect(
+      loadConfig({ HTTP_MAX_RETRIES: "0", EDGE_ORIGIN_SECRET: "   " }).EDGE_ORIGIN_SECRET
+    ).toBeUndefined();
+    expect(() =>
+      loadConfig({ HTTP_MAX_RETRIES: "0", EDGE_ORIGIN_SECRET: "too-short" })
+    ).toThrow();
+    expect(
+      loadConfig({
+        HTTP_MAX_RETRIES: "0",
+        EDGE_ORIGIN_SECRET: "  0123456789abcdef  ",
+      }).EDGE_ORIGIN_SECRET
+    ).toBe("0123456789abcdef");
+  });
 });
 
 describe("DeterministicToolRegistry", () => {

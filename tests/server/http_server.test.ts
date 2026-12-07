@@ -806,4 +806,69 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(secondHtml).not.toContain(provisionedKey);
     expect(secondHtml).toContain("Previously Revealed");
   });
+
+  it("enforces EDGE_ORIGIN_SECRET on all routes except /health using constant-time comparison", async () => {
+    const secret = "0123456789abcdef0123456789abcdef";
+    const srv = await startTestServer(undefined, { EDGE_ORIGIN_SECRET: secret });
+    closers.push(srv.close);
+
+    // /health must remain accessible for Cloud Run / container probes without the edge secret
+    const healthRes = await fetch(`${srv.baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+
+    // Missing, wrong, and length-mismatched secrets must all be rejected with 403 no-store
+    const rejectedChecks: Array<() => Promise<Response>> = [
+      () => fetch(`${srv.baseUrl}/`),
+      () =>
+        fetch(`${srv.baseUrl}/mcp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Edge-Secret": "wrong-secret-0123456789abcdef01",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        }),
+      () =>
+        fetch(`${srv.baseUrl}/try`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Edge-Secret": "short",
+          },
+          body: "tool=cbam_scope_check&cnCode=25231000",
+        }),
+      () =>
+        fetch(`${srv.baseUrl}/uk-cbam-2027`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: "cnCode=25231000",
+        }),
+    ];
+
+    for (const runCheck of rejectedChecks) {
+      const res = await runCheck();
+      expect(res.status).toBe(403);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({
+        error: "forbidden_direct_origin",
+        message: "Direct origin access is forbidden.",
+      });
+    }
+
+    // Matching X-Edge-Secret succeeds across routes
+    const allowedHome = await fetch(`${srv.baseUrl}/`, {
+      headers: { "X-Edge-Secret": secret },
+    });
+    expect(allowedHome.status).toBe(200);
+
+    const allowedMcp = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Edge-Secret": secret,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    expect(allowedMcp.status).toBe(200);
+  });
 });

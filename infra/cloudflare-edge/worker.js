@@ -12,6 +12,9 @@ const HOP_BY_HOP_HEADERS = new Set([
   "cf-ipcountry",
   "cf-ray",
   "cf-visitor",
+  "x-real-ip",
+  "x-forwarded-for",
+  "x-edge-secret",
 ]);
 
 export default {
@@ -19,6 +22,14 @@ export default {
     const originBase = env.ORIGIN_URL;
     if (!originBase) {
       return new Response(JSON.stringify({ error: "missing_origin_url" }), {
+        status: 500,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    }
+
+    const edgeOriginSecret = env.EDGE_ORIGIN_SECRET;
+    if (!edgeOriginSecret) {
+      return new Response(JSON.stringify({ error: "missing_edge_origin_secret" }), {
         status: 500,
         headers: { "content-type": "application/json; charset=utf-8" },
       });
@@ -35,6 +46,7 @@ export default {
     }
     forwardHeaders.set("x-forwarded-host", incomingUrl.host);
     forwardHeaders.set("x-forwarded-proto", "https");
+    forwardHeaders.set("x-edge-secret", edgeOriginSecret);
 
     const clientIp = request.headers.get("cf-connecting-ip");
     if (clientIp) {

@@ -74,6 +74,7 @@ export function startServerFromEnv(env: Record<string, string | undefined> = pro
 
   const needsFirestore =
     config.API_KEY_STORE_MODE === "firestore" ||
+    (config.NODE_ENV === "production" && config.FREE_TRIAL_DAILY_LIMIT > 0) ||
     Boolean(
       config.STRIPE_TEMPO_DEPOSIT_ADDRESS &&
         (config.GCP_PROJECT_ID || config.NODE_ENV === "production")

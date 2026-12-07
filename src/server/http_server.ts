@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
@@ -207,6 +207,16 @@ export function prefersHtmlResponse(acceptHeader: string | undefined): boolean {
   return jsonIndex === -1 || htmlIndex < jsonIndex;
 }
 
+function hasValidEdgeSecret(req: IncomingMessage, expectedSecret: string): boolean {
+  const provided = req.headers["x-edge-secret"];
+  if (typeof provided !== "string") {
+    return false;
+  }
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expectedSecret, "utf8");
+  return providedBuf.byteLength === expectedBuf.byteLength && timingSafeEqual(providedBuf, expectedBuf);
+}
+
 function extractToolCallName(parsedBody: unknown): string | null {
   if (typeof parsedBody !== "object" || parsedBody === null || Array.isArray(parsedBody)) {
     return null;
@@ -319,6 +329,19 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
     const pathname = parsedUrl.pathname;
     const method = (req.method ?? "GET").toUpperCase();
+
+    if (
+      config.EDGE_ORIGIN_SECRET &&
+      pathname !== "/health" &&
+      !hasValidEdgeSecret(req, config.EDGE_ORIGIN_SECRET)
+    ) {
+      applySecurityHeaders(res, { noStore: true });
+      sendJson(res, 403, {
+        error: "forbidden_direct_origin",
+        message: "Direct origin access is forbidden.",
+      });
+      return;
+    }
 
     if (pathname === "/") {
       if (method !== "GET" && method !== "HEAD") {

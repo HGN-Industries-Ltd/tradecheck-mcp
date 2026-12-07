@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
-import { AppendOnlySettlementLedger } from "../../src/payments/ledger.js";
+import { AppendOnlySettlementLedger, type GcsObjectWriter } from "../../src/payments/ledger.js";
 import { InMemoryApiKeyStore } from "../../src/payments/api_key_store.js";
 import { InMemoryFreeTrialStore } from "../../src/payments/free_trial_store.js";
 import { MarketplaceLicenseVerifier } from "../../src/payments/marketplace_verifier.js";
@@ -491,7 +491,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_monthly",
       STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack",
       STRIPE_TEMPO_DEPOSIT_ADDRESS: tempoAddress,
-      API_KEY_STORE_MODE: "memory",
+      API_KEY_STORE_MODE: "firestore",
       LEDGER_LOCAL_PATH: ledgerPath,
     });
 
@@ -702,7 +702,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       ACTIVE_PACKS: "tariff",
       PUBLIC_BASE_URL: "https://mcp.hgn.industries",
       LEDGER_LOCAL_PATH: ledgerPath,
-      API_KEY_STORE_MODE: "memory",
+      API_KEY_STORE_MODE: "firestore",
       FREE_TRIAL_DAILY_LIMIT: "2",
       FREE_TRIAL_GLOBAL_DAILY_CAP: "50",
       STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_test",
@@ -854,5 +854,174 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       body: toolCallPayload,
     });
     expect(legacy3.status).toBe(402);
+  });
+
+  it("still fulfills already-settled tool calls across all rails and emits structured ERROR log when GCS ledger fails", async () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "tariff",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+      X402_FACILITATOR_URL: "https://x402.org/facilitator",
+      STRIPE_SECRET_KEY: "sk_test_123",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_paidmcp",
+      MCP_MARKETPLACE_API_KEY: "mkt_secret_key",
+      MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      API_KEY_STORE_MODE: "firestore",
+    });
+
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const gcsWriter: GcsObjectWriter = {
+      writeImmutableObject: vi.fn(async () => {
+        throw new Error("GCS 503 transient outage");
+      }),
+    };
+    const ledger = new AppendOnlySettlementLedger({ gcsWriter });
+    const apiKeyStore = new InMemoryApiKeyStore();
+    const provisioned = await apiKeyStore.provisionFromCheckout({
+      eventId: "evt_ledger_fail_1",
+      sessionId: "cs_test_ledger_fail_1",
+      tier: "credit_pack",
+      callsToGrant: 5,
+    });
+    if (provisioned.status !== "provisioned") {
+      throw new Error("Expected provisioned");
+    }
+
+    const x402Verifier = new X402FacilitatorVerifier({
+      facilitatorUrl: config.X402_FACILITATOR_URL,
+      fetchImpl: vi.fn<typeof fetch>(async (url) => {
+        if (String(url).endsWith("/verify")) {
+          return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ success: true, transaction: "0xtx_resilient", network: "eip155:8453" }),
+          { status: 200 }
+        );
+      }),
+    });
+
+    const receipt = Buffer.from(JSON.stringify({ reference: "pi_resilient_1" })).toString("base64url");
+    const stripeMppVerifier = new StripeMppVerifier({
+      secretKey: config.STRIPE_SECRET_KEY!,
+      profileId: config.STRIPE_PROFILE_ID!,
+      mppSecretKey: config.MPP_SECRET_KEY!,
+      browserCheckoutUrl: config.STRIPE_CHECKOUT_URL!,
+      chargeFactory: () => async (req: Request) => {
+        if (req.headers.get("authorization") === "Payment spt_resilient_1") {
+          return {
+            status: 200 as const,
+            withReceipt: (res: Response) => {
+              const headers = new Headers(res.headers);
+              headers.set("Payment-Receipt", receipt);
+              return new Response(res.body, { status: res.status, headers });
+            },
+          };
+        }
+        return {
+          status: 402 as const,
+          challenge: new Response("payment required", {
+            status: 402,
+            headers: { "WWW-Authenticate": 'Payment method="stripe", intent="charge"' },
+          }),
+        };
+      },
+    });
+
+    const marketplaceVerifier = new MarketplaceLicenseVerifier({
+      apiKey: config.MCP_MARKETPLACE_API_KEY!,
+      verifyUrl: config.MCP_MARKETPLACE_VERIFY_URL!,
+      fetchImpl: vi.fn<typeof fetch>(async () =>
+        new Response(
+          JSON.stringify({ active: true, keyId: "mkt_resilient", tier: "pro", remainingCalls: 5 }),
+          { status: 200 }
+        )
+      ),
+    });
+
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      x402Verifier,
+      stripeMppVerifier,
+      marketplaceVerifier,
+      apiKeyStore,
+    });
+    const server = createPaidMcpHttpServer({ config, registry, snapshotStore, paymentGate });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+    });
+
+    const stderrLines: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderrLines.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+      return true;
+    });
+
+    try {
+      const cases: Array<{ rail: string; headers: Record<string, string>; expectedAmount: number }> = [
+        {
+          rail: "x402",
+          headers: { "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify({ signature: "0x1" })).toString("base64") },
+          expectedAmount: 0.03,
+        },
+        {
+          rail: "bearer_api_key",
+          headers: { Authorization: `Bearer ${provisioned.rawKey}` },
+          expectedAmount: 0.03,
+        },
+        {
+          rail: "stripe_mpp",
+          headers: { Authorization: "Payment spt_resilient_1" },
+          expectedAmount: 0.5,
+        },
+        {
+          rail: "mcp_marketplace_key",
+          headers: { "x-mcp-license-key": "mcp_live_resilient_key_123456" },
+          expectedAmount: 0.03,
+        },
+      ];
+
+      for (const testCase of cases) {
+        const res = await fetch(`${baseUrl}/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...testCase.headers },
+          body: toolCallPayload,
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("x-mcp-settlement-id")).toBeTruthy();
+        const body = (await res.json()) as { result: { isError?: boolean } };
+        expect(body.result.isError).not.toBe(true);
+      }
+
+      const ledgerErrors = stderrLines
+        .map((line) => JSON.parse(line.trim()) as Record<string, unknown>)
+        .filter((entry) => entry["event"] === "settlement_ledger_write_failed");
+      expect(ledgerErrors).toHaveLength(4);
+      expect(ledgerErrors.map((e) => e["rail"])).toEqual([
+        "x402",
+        "bearer_api_key",
+        "stripe_mpp",
+        "mcp_marketplace_key",
+      ]);
+      for (const [idx, entry] of ledgerErrors.entries()) {
+        expect(entry["severity"]).toBe("ERROR");
+        expect(entry["amountUsd"]).toBe(cases[idx]!.expectedAmount);
+        expect(entry["error"]).toBe("GCS 503 transient outage");
+        expect(typeof entry["settlementId"]).toBe("string");
+      }
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });

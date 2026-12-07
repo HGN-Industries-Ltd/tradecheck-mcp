@@ -11,6 +11,7 @@ export function isFreeTrialBearerToken(token: string): boolean {
 }
 
 const MAX_IN_MEMORY_TRIAL_BUCKETS = 10_000;
+const VALID_IP_CANDIDATE = /^[0-9a-fA-F:.]{2,64}$/;
 
 export interface ConsumeTrialInput {
   readonly clientIp: string;
@@ -49,17 +50,22 @@ function readFirstHeaderValue(req: IncomingMessage, name: string): string | unde
   return undefined;
 }
 
-export function extractClientIp(req: IncomingMessage): string {
-  const realIp = readFirstHeaderValue(req, "x-real-ip");
-  if (realIp) {
-    return realIp.split(",")[0]!.trim();
+function sanitizeIpCandidate(raw: string | undefined): string | undefined {
+  if (!raw) {
+    return undefined;
   }
-  const forwardedFor = readFirstHeaderValue(req, "x-forwarded-for");
-  if (forwardedFor) {
-    const firstHop = forwardedFor.split(",")[0]?.trim();
-    if (firstHop) {
-      return firstHop;
-    }
+  const candidate = raw.split(",")[0]?.trim() ?? "";
+  return VALID_IP_CANDIDATE.test(candidate) ? candidate : undefined;
+}
+
+export function extractClientIp(req: IncomingMessage): string {
+  const realIp = sanitizeIpCandidate(readFirstHeaderValue(req, "x-real-ip"));
+  if (realIp) {
+    return realIp;
+  }
+  const forwardedIp = sanitizeIpCandidate(readFirstHeaderValue(req, "x-forwarded-for"));
+  if (forwardedIp) {
+    return forwardedIp;
   }
   const remoteAddress = req.socket?.remoteAddress?.trim();
   return remoteAddress && remoteAddress.length > 0 ? remoteAddress : "unknown";

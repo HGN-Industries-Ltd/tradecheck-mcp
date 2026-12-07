@@ -10,7 +10,7 @@ import {
   isFreeTrialBearerToken,
   type FreeTrialStore,
 } from "./free_trial_store.js";
-import type { AppendOnlySettlementLedger } from "./ledger.js";
+import type { AppendOnlySettlementLedger, SettlementLedgerInput } from "./ledger.js";
 import {
   MarketplaceLicenseVerifier,
   buildMarketplaceChallengeDescriptor,
@@ -167,6 +167,28 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
     };
   }
 
+  async function recordSettlementNonFatal(entry: SettlementLedgerInput): Promise<void> {
+    try {
+      await ledger.record(entry);
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        `${JSON.stringify({
+          severity: "ERROR",
+          event: "settlement_ledger_write_failed",
+          rail: entry.rail,
+          settlementId: entry.settlementId,
+          packId: entry.packId,
+          toolName: entry.toolName,
+          amountUsd: entry.amountUsd,
+          snapshotSha256: entry.snapshotSha256,
+          requestSha256: entry.requestSha256,
+          error,
+        })}\n`
+      );
+    }
+  }
+
   return async function handlePaymentGate(context: PaymentGateContext): Promise<PaymentGateResult> {
     const resourceUrl = `${baseUrl}/mcp`;
     const x402Header = readHeader(context.req, "payment-signature");
@@ -194,7 +216,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: verified.outcome.reason,
         });
       }
-      await ledger.record({
+      await recordSettlementNonFatal({
         rail: "x402",
         settlementId: verified.outcome.settlementId,
         packId: context.packId,
@@ -261,7 +283,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: consumed.reason,
         });
       }
-      await ledger.record({
+      await recordSettlementNonFatal({
         rail: "bearer_api_key",
         settlementId: consumed.settlementId,
         packId: context.packId,
@@ -298,7 +320,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: verified.outcome.reason,
         });
       }
-      await ledger.record({
+      await recordSettlementNonFatal({
         rail: "stripe_mpp",
         settlementId: verified.outcome.settlementId,
         packId: context.packId,
@@ -334,7 +356,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: outcome.reason,
         });
       }
-      await ledger.record({
+      await recordSettlementNonFatal({
         rail: "mcp_marketplace_key",
         settlementId: outcome.settlementId,
         packId: context.packId,
