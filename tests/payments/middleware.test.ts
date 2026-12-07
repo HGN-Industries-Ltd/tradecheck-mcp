@@ -15,8 +15,9 @@ import {
   type MppxChargeFactory,
 } from "../../src/payments/stripe_mpp_verifier.js";
 import { X402FacilitatorVerifier } from "../../src/payments/x402_verifier.js";
+import { CurrencyMismatchError } from "../../src/packs/tariff/engine.js";
 import { createPaidMcpHttpServer } from "../../src/server/http_server.js";
-import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
+import { ReadOnlySnapshotStore, SnapshotMissError } from "../../src/storage/snapshot_store.js";
 
 const FIXTURE_DB = "data/paidmcp_test_fixture.sqlite";
 const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
@@ -1023,5 +1024,188 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     } finally {
       stderrSpy.mockRestore();
     }
+  });
+
+  it("never bills any payment rail or ledger when tool precheck throws SnapshotMissError or CurrencyMismatchError, while still rejecting unauth/invalid credentials with 402", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-precheck-zero-bill-"));
+    const ledgerPath = join(dir, "ledger.jsonl");
+    const config = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "all",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      X402_RECEIVER_ADDRESS: "0x1111111111111111111111111111111111111111",
+      X402_FACILITATOR_URL: "https://x402.org/facilitator",
+      STRIPE_SECRET_KEY: "sk_test_123",
+      STRIPE_PROFILE_ID: "prof_123",
+      MPP_SECRET_KEY: "0123456789abcdef0123456789abcdef",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_paidmcp",
+      MCP_MARKETPLACE_API_KEY: "mkt_secret_key",
+      MCP_MARKETPLACE_VERIFY_URL: "https://marketplace.example/verify",
+      API_KEY_STORE_MODE: "firestore",
+      GCP_PROJECT_ID: "test-proj",
+      FREE_TRIAL_DAILY_LIMIT: "5",
+      FREE_TRIAL_GLOBAL_DAILY_CAP: "500",
+      LEDGER_LOCAL_PATH: ledgerPath,
+    });
+    const ledger = new AppendOnlySettlementLedger({ localPath: ledgerPath });
+    const apiKeyStore = new InMemoryApiKeyStore();
+    const freeTrialStore = new InMemoryFreeTrialStore();
+    const provisioned = await apiKeyStore.provisionFromCheckout({
+      eventId: "evt_precheck_1",
+      sessionId: "cs_test_precheck_1",
+      tier: "credit_pack",
+      callsToGrant: 10,
+    });
+    if (provisioned.status !== "provisioned") {
+      throw new Error("Expected provisioned");
+    }
+
+    const x402Fetch = vi.fn<typeof fetch>();
+    const x402Verifier = new X402FacilitatorVerifier({
+      facilitatorUrl: config.X402_FACILITATOR_URL,
+      fetchImpl: x402Fetch,
+    });
+
+    const stripeChargeSpy = vi.fn();
+    const stripeMppVerifier = new StripeMppVerifier({
+      secretKey: config.STRIPE_SECRET_KEY!,
+      profileId: config.STRIPE_PROFILE_ID!,
+      mppSecretKey: config.MPP_SECRET_KEY!,
+      browserCheckoutUrl: config.STRIPE_CHECKOUT_URL!,
+      chargeFactory: () => async (req: Request) => {
+        if (req.headers.get("authorization")?.startsWith("Payment ")) {
+          stripeChargeSpy();
+          return {
+            status: 200 as const,
+            withReceipt: (res: Response) => res,
+          };
+        }
+        return {
+          status: 402 as const,
+          challenge: new Response("payment required", {
+            status: 402,
+            headers: { "WWW-Authenticate": 'Payment method="stripe", intent="charge"' },
+          }),
+        };
+      },
+    });
+
+    const mktFetch = vi.fn<typeof fetch>();
+    const marketplaceVerifier = new MarketplaceLicenseVerifier({
+      apiKey: config.MCP_MARKETPLACE_API_KEY!,
+      verifyUrl: config.MCP_MARKETPLACE_VERIFY_URL!,
+      fetchImpl: mktFetch,
+    });
+
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      x402Verifier,
+      stripeMppVerifier,
+      marketplaceVerifier,
+      apiKeyStore,
+      freeTrialStore,
+    });
+
+    cleanups.push(async () => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const makeContext = (
+      headers: Record<string, string>,
+      precheck: () => void = () => {
+        throw new SnapshotMissError("uk_tariff_commodities", "0101210000");
+      }
+    ) => ({
+      req: { headers, socket: { remoteAddress: "203.0.113.55" } } as never,
+      toolName: "tariff_lookup",
+      packId: "tariff" as const,
+      priceUsd: 0.03,
+      requestSha256: "a".repeat(64),
+      snapshotSha256: "b".repeat(64),
+      precheck,
+    });
+
+    // Unauthenticated call still gets 402 payment_required even when precheck would fail
+    const unauthRes = await paymentGate(makeContext({}));
+    expect(unauthRes.action).toBe("reject");
+
+    // Invalid bearer API key still gets 402 payment_verification_failed
+    const badBearer = await paymentGate(
+      makeContext({ authorization: "Bearer pmcp_live_invalid_nonexistent_key_123456" })
+    );
+    expect(badBearer.action).toBe("reject");
+
+    // Malformed PAYMENT-SIGNATURE header still gets 402 payment_verification_failed
+    const badX402 = await paymentGate(makeContext({ "payment-signature": "not-base64-json!" }));
+    expect(badX402.action).toBe("reject");
+
+    // All 5 rails with valid credentials return tool_error without billing or hitting upstream facilitators
+    const x402Sig = Buffer.from(JSON.stringify({ signature: "0xvalid" })).toString("base64");
+    const x402Miss = await paymentGate(makeContext({ "payment-signature": x402Sig }));
+    expect(x402Miss).toMatchObject({ action: "tool_error", errorName: "SnapshotMissError" });
+    expect(x402Fetch).not.toHaveBeenCalled();
+
+    const stripeMiss = await paymentGate(makeContext({ authorization: "Payment spt_miss_1" }));
+    expect(stripeMiss).toMatchObject({ action: "tool_error", errorName: "SnapshotMissError" });
+    expect(stripeChargeSpy).not.toHaveBeenCalled();
+
+    const mktMiss = await paymentGate(
+      makeContext({ "x-mcp-license-key": "mcp_live_valid_format_key_1234" })
+    );
+    expect(mktMiss).toMatchObject({ action: "tool_error", errorName: "SnapshotMissError" });
+    expect(mktFetch).not.toHaveBeenCalled();
+
+    const bearerCurrencyMiss = await paymentGate(
+      makeContext({ authorization: `Bearer ${provisioned.rawKey}` }, () => {
+        throw new CurrencyMismatchError("GB", "USD");
+      })
+    );
+    expect(bearerCurrencyMiss).toMatchObject({
+      action: "tool_error",
+      errorName: "CurrencyMismatchError",
+    });
+
+    // Confirm API key balance is STILL 10 by running one valid call (10 -> 9)
+    const afterMissPaid = await paymentGate({
+      req: { headers: { authorization: `Bearer ${provisioned.rawKey}` } } as never,
+      toolName: "tariff_lookup",
+      packId: "tariff",
+      priceUsd: 0.03,
+      requestSha256: "c".repeat(64),
+      snapshotSha256: "b".repeat(64),
+      precheck: () => undefined,
+    });
+    expect(afterMissPaid).toMatchObject({
+      action: "allow",
+      responseHeaders: expect.objectContaining({ "X-TradeCheck-Calls-Remaining": "9" }),
+    });
+
+    // Free trial precheck miss does not consume any of the 5 daily IP quota
+    const trialMiss = await paymentGate(
+      makeContext({ authorization: "Bearer tradecheck_trial" })
+    );
+    expect(trialMiss).toMatchObject({ action: "tool_error", errorName: "SnapshotMissError" });
+    const trialOk = await paymentGate({
+      req: {
+        headers: { authorization: "Bearer tradecheck_trial" },
+        socket: { remoteAddress: "203.0.113.55" },
+      } as never,
+      toolName: "tariff_lookup",
+      packId: "tariff",
+      priceUsd: 0.03,
+      requestSha256: "d".repeat(64),
+      snapshotSha256: "b".repeat(64),
+      precheck: () => undefined,
+    });
+    expect(trialOk).toMatchObject({
+      action: "allow",
+      responseHeaders: expect.objectContaining({ "X-TradeCheck-Trial-Remaining": "4" }),
+    });
+
+    // Ledger only recorded the 1 real paid Bearer call (none of the precheck misses)
+    const ledgerLines = readFileSync(ledgerPath, "utf8").trim().split("\n");
+    expect(ledgerLines).toHaveLength(1);
   });
 });

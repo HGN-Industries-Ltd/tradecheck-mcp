@@ -367,6 +367,7 @@ def run_daily_cycle(
         active_pr_publisher = github_publisher or GitHubPrPublisher(
             config.github_repo,
             config.github_token,
+            repo_root=repo_root,
         )
         drift_summary = _summarize_drifts(report)
         pack_id = report.drifts[0].pack_id if report.drifts else "snapshot_schema"

@@ -91,6 +91,17 @@ export class GcsSnapshotRefresher {
     return inFlight;
   }
 
+  async waitForIdle(): Promise<void> {
+    if (this.syncPromise === null) {
+      return;
+    }
+    try {
+      await this.syncPromise;
+    } catch {
+      // Errors from an in-flight sync are already surfaced to its caller or onError callback.
+    }
+  }
+
   startPeriodicSync(
     intervalMs: number,
     callbacks: PeriodicSnapshotSyncCallbacks = {}
@@ -194,6 +205,50 @@ export class GcsSnapshotRefresher {
       updated: true,
       activeSha256: this.store.getMetadata().sqliteSha256,
     };
+  }
+}
+
+export async function bootstrapSnapshotFromGcs(options: {
+  readonly source: GcsSnapshotSource;
+  readonly manifestObjectName?: string;
+  readonly sqliteObjectName?: string;
+  readonly stagingDir?: string;
+}): Promise<{ readonly store: ReadOnlySnapshotStore; readonly stagedDir: string }> {
+  const manifestObjectName = options.manifestObjectName ?? DEFAULT_MANIFEST_OBJECT_NAME;
+  const sqliteObjectName = options.sqliteObjectName ?? DEFAULT_SQLITE_OBJECT_NAME;
+  const stagingBaseDir = options.stagingDir ?? tmpdir();
+
+  const rawManifestText = await options.source.downloadText(manifestObjectName);
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(rawManifestText) as unknown;
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new SnapshotIntegrityError(`Remote GCS manifest JSON is malformed: ${detail}`);
+  }
+
+  const parsedManifest = SnapshotManifestSchema.safeParse(rawManifest);
+  if (!parsedManifest.success) {
+    throw new SnapshotIntegrityError(
+      `Remote GCS manifest failed schema validation: ${parsedManifest.error.message}`
+    );
+  }
+
+  await mkdir(stagingBaseDir, { recursive: true });
+  const candidateDir = await mkdtemp(join(stagingBaseDir, "paidmcp-gcs-bootstrap-"));
+  const stagedSqlite = join(candidateDir, "bootstrap.sqlite");
+  const stagedManifest = join(candidateDir, "bootstrap.manifest.json");
+  let opened = false;
+  try {
+    await writeFile(stagedManifest, rawManifestText, "utf8");
+    await options.source.downloadToFile(sqliteObjectName, stagedSqlite);
+    const store = ReadOnlySnapshotStore.open(stagedSqlite, stagedManifest);
+    opened = true;
+    return { store, stagedDir: candidateDir };
+  } finally {
+    if (!opened) {
+      await rm(candidateDir, { recursive: true, force: true });
+    }
   }
 }
 

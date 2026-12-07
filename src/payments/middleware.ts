@@ -1,7 +1,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Store } from "mppx/server";
 import type { AppConfig } from "../config.js";
+import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { PaymentGateContext, PaymentGateHandler, PaymentGateResult } from "../server/http_server.js";
+import { SnapshotMissError } from "../storage/snapshot_store.js";
 import { toolCallCreditCost, type ApiKeyStore } from "./api_key_store.js";
 import {
   FREE_TRIAL_BEARER_TOKEN,
@@ -17,17 +19,20 @@ import {
 } from "./marketplace_verifier.js";
 import { StripeMppVerifier, effectiveStripeMppAmountUsd } from "./stripe_mpp_verifier.js";
 import type { Http402Challenge } from "./types.js";
+import type { X402ReplayStore } from "./x402_replay_store.js";
 import {
   X402FacilitatorVerifier,
   buildX402ChallengeDescriptor,
   buildX402ChallengeHeader,
   buildX402Requirement,
+  validateX402SignatureHeaderFormat,
 } from "./x402_verifier.js";
 
 export interface HybridPaymentGateDeps {
   readonly config: AppConfig;
   readonly ledger: AppendOnlySettlementLedger;
   readonly x402Verifier?: X402FacilitatorVerifier;
+  readonly x402ReplayStore?: X402ReplayStore;
   readonly stripeMppVerifier?: StripeMppVerifier;
   readonly marketplaceVerifier?: MarketplaceLicenseVerifier;
   readonly apiKeyStore?: ApiKeyStore;
@@ -53,7 +58,10 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
   const x402Verifier =
     deps.x402Verifier ??
     (config.X402_RECEIVER_ADDRESS
-      ? new X402FacilitatorVerifier({ facilitatorUrl: config.X402_FACILITATOR_URL })
+      ? new X402FacilitatorVerifier({
+          facilitatorUrl: config.X402_FACILITATOR_URL,
+          ...(deps.x402ReplayStore ? { replayStore: deps.x402ReplayStore } : {}),
+        })
       : undefined);
 
   const stripeMppVerifier =
@@ -189,6 +197,27 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
     }
   }
 
+  function runPrecheck(
+    precheck?: () => void
+  ): Extract<PaymentGateResult, { action: "tool_error" }> | null {
+    if (!precheck) {
+      return null;
+    }
+    try {
+      precheck();
+      return null;
+    } catch (err: unknown) {
+      if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+        return {
+          action: "tool_error",
+          errorName: err.name,
+          message: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
   return async function handlePaymentGate(context: PaymentGateContext): Promise<PaymentGateResult> {
     const resourceUrl = `${baseUrl}/mcp`;
     const x402Header = readHeader(context.req, "payment-signature");
@@ -209,6 +238,17 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         description: `TradeCheck MCP ${context.toolName}`,
         network: config.X402_NETWORK,
       });
+      const formatCheck = validateX402SignatureHeaderFormat(x402Header, requirement);
+      if (!formatCheck.ok) {
+        return buildChallengeResponse(context, {
+          rail: "x402",
+          reason: formatCheck.reason,
+        });
+      }
+      const precheckError = runPrecheck(context.precheck);
+      if (precheckError) {
+        return precheckError;
+      }
       const verified = await x402Verifier.verifyAndSettle(x402Header, requirement, context.signal);
       if (!verified.outcome.ok) {
         return buildChallengeResponse(context, {
@@ -243,27 +283,39 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
             reason: "Free trial sandbox is not enabled on this server.",
           });
         }
-        const trial = await freeTrialStore.consumeTrialCall({
-          clientIp: extractClientIp(context.req),
-          toolName: context.toolName,
-          priceUsd: context.priceUsd,
-          dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
-          globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
-        });
-        if (!trial.ok) {
-          return buildChallengeResponse(context, {
-            rail: "bearer_api_key",
-            reason: trial.reason,
+        try {
+          const trial = await freeTrialStore.consumeTrialCall({
+            clientIp: extractClientIp(context.req),
+            toolName: context.toolName,
+            priceUsd: context.priceUsd,
+            dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
+            globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
+            ...(context.precheck ? { precheck: context.precheck } : {}),
           });
+          if (!trial.ok) {
+            return buildChallengeResponse(context, {
+              rail: "bearer_api_key",
+              reason: trial.reason,
+            });
+          }
+          return {
+            action: "allow",
+            responseHeaders: {
+              "X-MCP-Settlement-Id": trial.settlementId,
+              "X-TradeCheck-Trial-Remaining": String(trial.trialRemaining),
+              "X-TradeCheck-Trial-Limit": String(trial.dailyLimit),
+            },
+          };
+        } catch (err: unknown) {
+          if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+            return {
+              action: "tool_error",
+              errorName: err.name,
+              message: err.message,
+            };
+          }
+          throw err;
         }
-        return {
-          action: "allow",
-          responseHeaders: {
-            "X-MCP-Settlement-Id": trial.settlementId,
-            "X-TradeCheck-Trial-Remaining": String(trial.trialRemaining),
-            "X-TradeCheck-Trial-Limit": String(trial.dailyLimit),
-          },
-        };
       }
 
       if (!apiKeyStore) {
@@ -272,33 +324,45 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: "Bearer API key rail is not enabled on this server.",
         });
       }
-      const consumed = await apiKeyStore.consumeKeyCall({
-        rawKey,
-        toolName: context.toolName,
-        costCalls: toolCallCreditCost(context.priceUsd),
-      });
-      if (!consumed.ok) {
-        return buildChallengeResponse(context, {
-          rail: "bearer_api_key",
-          reason: consumed.reason,
+      try {
+        const consumed = await apiKeyStore.consumeKeyCall({
+          rawKey,
+          toolName: context.toolName,
+          costCalls: toolCallCreditCost(context.priceUsd),
+          ...(context.precheck ? { precheck: context.precheck } : {}),
         });
+        if (!consumed.ok) {
+          return buildChallengeResponse(context, {
+            rail: "bearer_api_key",
+            reason: consumed.reason,
+          });
+        }
+        await recordSettlementNonFatal({
+          rail: "bearer_api_key",
+          settlementId: consumed.settlementId,
+          packId: context.packId,
+          toolName: context.toolName,
+          amountUsd: context.priceUsd,
+          snapshotSha256: context.snapshotSha256,
+          requestSha256: context.requestSha256,
+        });
+        return {
+          action: "allow",
+          responseHeaders: {
+            "X-MCP-Settlement-Id": consumed.settlementId,
+            "X-TradeCheck-Calls-Remaining": String(consumed.callsRemaining),
+          },
+        };
+      } catch (err: unknown) {
+        if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+          return {
+            action: "tool_error",
+            errorName: err.name,
+            message: err.message,
+          };
+        }
+        throw err;
       }
-      await recordSettlementNonFatal({
-        rail: "bearer_api_key",
-        settlementId: consumed.settlementId,
-        packId: context.packId,
-        toolName: context.toolName,
-        amountUsd: context.priceUsd,
-        snapshotSha256: context.snapshotSha256,
-        requestSha256: context.requestSha256,
-      });
-      return {
-        action: "allow",
-        responseHeaders: {
-          "X-MCP-Settlement-Id": consumed.settlementId,
-          "X-TradeCheck-Calls-Remaining": String(consumed.callsRemaining),
-        },
-      };
     }
 
     if (authHeader !== undefined && authHeader.trim().toLowerCase().startsWith("payment ")) {
@@ -307,6 +371,17 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           rail: "stripe_mpp",
           reason: "Stripe MPP rail is not enabled on this server.",
         });
+      }
+      const sptCredential = authHeader.trim().slice("payment".length).trim();
+      if (!sptCredential) {
+        return buildChallengeResponse(context, {
+          rail: "stripe_mpp",
+          reason: "Authorization header using HTTP Payment scheme is empty.",
+        });
+      }
+      const precheckError = runPrecheck(context.precheck);
+      if (precheckError) {
+        return precheckError;
       }
       const verified = await stripeMppVerifier.verifySharedPaymentToken(authHeader, {
         amountUsd: context.priceUsd,
@@ -344,6 +419,16 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           rail: "mcp_marketplace_key",
           reason: "MCP Marketplace rail is not enabled on this server.",
         });
+      }
+      if (marketplaceKey.trim().length < 12) {
+        return buildChallengeResponse(context, {
+          rail: "mcp_marketplace_key",
+          reason: "Malformed MCP Marketplace license key.",
+        });
+      }
+      const precheckError = runPrecheck(context.precheck);
+      if (precheckError) {
+        return precheckError;
       }
       const outcome = await marketplaceVerifier.verify(
         marketplaceKey,

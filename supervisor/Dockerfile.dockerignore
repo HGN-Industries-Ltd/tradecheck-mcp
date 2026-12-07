@@ -1,12 +1,14 @@
 .git
+.gitignore
 .env
 .env.*
 node_modules
 dist
 coverage
 .coverage
-__pycache__
+**/__pycache__
 *.pyc
+.pytest_cache
 *.log
 data/paidmcp.sqlite
 data/snapshot_manifest.json

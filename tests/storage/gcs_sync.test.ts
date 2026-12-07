@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bootstrapSnapshotFromGcs,
   GcsSnapshotRefresher,
   SnapshotRollbackError,
   type GcsSnapshotSource,
@@ -528,6 +529,91 @@ describe("GcsSnapshotRefresher.startPeriodicSync", () => {
       expect(downloadText).toHaveBeenCalledTimes(1);
     } finally {
       stop?.();
+      store.close();
+    }
+  });
+
+  it("bootstraps ReadOnlySnapshotStore from GCS when local seed files are absent and cleans staging on failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "paidmcp-gcs-bootstrap-test-"));
+    dirs.push(dir);
+    const stagingDir = join(dir, "staging");
+    const fixtureManifestText = readFileSync(FIXTURE_MANIFEST, "utf8");
+    const goodSource: GcsSnapshotSource = {
+      downloadText: vi.fn(async () => fixtureManifestText),
+      downloadToFile: vi.fn(async (_obj, dest) => {
+        copyFileSync(FIXTURE_DB, dest);
+      }),
+    };
+
+    const bootstrapped = await bootstrapSnapshotFromGcs({
+      source: goodSource,
+      stagingDir,
+    });
+    try {
+      expect(bootstrapped.store.getMetadata().sqliteSha256).toBe(
+        (JSON.parse(fixtureManifestText) as { sqliteSha256: string }).sqliteSha256
+      );
+      expect(bootstrapped.store.getUkCommodity("3209100000").vatRatePct).toBe(20);
+      expect(existsSync(bootstrapped.stagedDir)).toBe(true);
+    } finally {
+      bootstrapped.store.close();
+    }
+
+    const corruptStagingDir = join(dir, "corrupt-staging");
+    const corruptSource: GcsSnapshotSource = {
+      downloadText: vi.fn(async () => fixtureManifestText),
+      downloadToFile: vi.fn(async (_obj, dest) => {
+        writeFileSync(dest, "corrupted-sqlite-bytes");
+      }),
+    };
+    await expect(
+      bootstrapSnapshotFromGcs({ source: corruptSource, stagingDir: corruptStagingDir })
+    ).rejects.toThrow(SnapshotIntegrityError);
+    expect(existsSync(corruptStagingDir) ? readdirSync(corruptStagingDir) : []).toEqual([]);
+  });
+
+  it("waitForIdle awaits any active syncOnce promise and resolves immediately when idle", async () => {
+    const { dir, localDb, localManifest, store } = setupLocalStore("paidmcp-wait-idle-");
+    const alt = createAlternateSnapshot(
+      dir,
+      "idle",
+      new Date(Date.parse(store.getMetadata().builtAtUtc) + 1_000).toISOString()
+    );
+    let releaseDownload!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+    const refresher = new GcsSnapshotRefresher({
+      source: {
+        downloadText: vi.fn(async () => {
+          await downloadGate;
+          return alt.manifestText;
+        }),
+        downloadToFile: vi.fn(async (_obj, dest) => {
+          copyFileSync(alt.sqlitePath, dest);
+        }),
+      },
+      store,
+      targetSqlitePath: localDb,
+      targetManifestPath: localManifest,
+      stagingDir: join(dir, "staging"),
+    });
+
+    try {
+      await refresher.waitForIdle();
+      const pendingSync = refresher.syncOnce();
+      let idleResolved = false;
+      const idlePromise = refresher.waitForIdle().then(() => {
+        idleResolved = true;
+      });
+      await flushMicrotasks();
+      expect(idleResolved).toBe(false);
+
+      releaseDownload();
+      await Promise.all([pendingSync, idlePromise]);
+      expect(idleResolved).toBe(true);
+      expect(store.getMetadata().sqliteSha256).toBe(alt.sha256);
+    } finally {
       store.close();
     }
   });

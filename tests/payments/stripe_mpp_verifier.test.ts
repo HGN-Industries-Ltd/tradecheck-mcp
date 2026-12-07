@@ -439,4 +439,116 @@ describe("createFirestoreMppxStore", () => {
     await store.delete(complexKey);
     expect(await store.get(complexKey)).toBeNull();
   });
+
+  it("blocks cross-instance card-only SPT replay atomically via shared createFirestoreMppxStore and releases failed claims", async () => {
+    const docs = new Map<string, Record<string, unknown>>();
+    const makeDocRef = (id: string) => ({
+      id,
+      get: async () => {
+        const val = docs.get(id);
+        return {
+          exists: val !== undefined,
+          data: () => (val ? structuredClone(val) : undefined),
+          get: (field: string) => val?.[field],
+        };
+      },
+      set: async (data: Record<string, unknown>) => {
+        docs.set(id, structuredClone(data));
+      },
+      delete: async () => {
+        docs.delete(id);
+      },
+    });
+    const fakeFirestore = {
+      collection: () => ({ doc: (id: string) => makeDocRef(id) }),
+      runTransaction: async <T>(
+        fn: (tx: {
+          get: (ref: ReturnType<typeof makeDocRef>) => Promise<unknown>;
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => void;
+          delete: (ref: ReturnType<typeof makeDocRef>) => void;
+        }) => Promise<T>
+      ): Promise<T> => {
+        const tx = {
+          get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+            docs.set(ref.id, structuredClone(data));
+          },
+          delete: (ref: ReturnType<typeof makeDocRef>) => {
+            docs.delete(ref.id);
+          },
+        };
+        return fn(tx);
+      },
+    };
+
+    const sharedStore = createFirestoreMppxStore(fakeFirestore as never, "mppx_card_replay_test");
+    const chargeCalls: string[] = [];
+    const makeVerifier = (shouldSucceed: boolean) =>
+      new StripeMppVerifier({
+        secretKey: "sk_test_123",
+        profileId: "prof_card_123",
+        mppSecretKey: "0123456789abcdef0123456789abcdef",
+        browserCheckoutUrl: "https://buy.stripe.com/test_paidmcp",
+        mppxStore: sharedStore,
+        chargeFactory: () => async () => {
+          chargeCalls.push(shouldSucceed ? "ok" : "fail");
+          if (!shouldSucceed) {
+            return {
+              status: 402 as const,
+              challenge: new Response("declined", { status: 402 }),
+            };
+          }
+          const receipt = Buffer.from(
+            JSON.stringify({ method: "stripe", status: "success", reference: "pi_card_cross_1" })
+          ).toString("base64url");
+          return {
+            status: 200 as const,
+            withReceipt: (res: Response) => {
+              const headers = new Headers(res.headers);
+              headers.set("Payment-Receipt", receipt);
+              return new Response(res.body, { status: res.status, headers });
+            },
+          };
+        },
+      });
+
+    const instanceA = makeVerifier(true);
+    const instanceB = makeVerifier(true);
+
+    const first = await instanceA.verifySharedPaymentToken("Payment spt_cross_instance_1", {
+      amountUsd: 0.75,
+      toolName: "tariff_lookup_batch",
+      requestUrl: "https://mcp.hgn.industries/mcp",
+    });
+    expect(first.outcome).toEqual({
+      ok: true,
+      rail: "stripe_mpp",
+      settlementId: "pi_card_cross_1",
+    });
+
+    // Replaying exact same credential against instance B is rejected BEFORE calling charge handler again
+    const replayed = await instanceB.verifySharedPaymentToken("Payment spt_cross_instance_1", {
+      amountUsd: 0.75,
+      toolName: "tariff_lookup_batch",
+      requestUrl: "https://mcp.hgn.industries/mcp",
+    });
+    expect(replayed.outcome.ok).toBe(false);
+    expect(chargeCalls).toEqual(["ok"]);
+
+    // Non-200 failure releases the in-flight lock so a retry with the token isn't permanently locked
+    const failingVerifier = makeVerifier(false);
+    const failFirst = await failingVerifier.verifySharedPaymentToken("Payment spt_retry_after_402", {
+      amountUsd: 0.75,
+      toolName: "tariff_lookup_batch",
+      requestUrl: "https://mcp.hgn.industries/mcp",
+    });
+    expect(failFirst.outcome.ok).toBe(false);
+
+    const succeedRetry = await instanceB.verifySharedPaymentToken("Payment spt_retry_after_402", {
+      amountUsd: 0.75,
+      toolName: "tariff_lookup_batch",
+      requestUrl: "https://mcp.hgn.industries/mcp",
+    });
+    expect(succeedRetry.outcome.ok).toBe(true);
+  });
 });

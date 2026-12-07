@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig, PackId } from "../config.js";
+import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { ApiKeyStore } from "../payments/api_key_store.js";
 import type { WelcomeEmailSender } from "../payments/key_email_sender.js";
 import type { FreeTrialStore } from "../payments/free_trial_store.js";
@@ -23,12 +24,23 @@ import {
   renderPlaygroundPage,
 } from "./playground_page.js";
 import { PRIVACY_PAGE_CSP, renderPrivacyPage } from "./privacy_page.js";
+import {
+  InMemoryIpRateLimiter,
+  type IpRateLimiter,
+  type UnauthenticatedRateLimitConfig,
+} from "./rate_limiter.js";
 import { applySecurityHeaders } from "./security_headers.js";
 import { renderRobotsTxt, renderSitemapXml } from "./seo.js";
 
 export const MAX_MCP_BODY_BYTES = 262_144;
 const MAX_FORM_BODY_BYTES = 4096;
 const STRIPE_CHECKOUT_SESSION_ID_PATTERN = /^cs_(?:test_|live_)?[a-zA-Z0-9_]{8,128}$/;
+const DEFAULT_RATE_LIMITS: UnauthenticatedRateLimitConfig = {
+  mcpDiscoveryPerMinute: 60,
+  checkoutSuccessPerMinute: 20,
+  publicPagesPerMinute: 120,
+  windowMs: 60_000,
+};
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../public");
 const ICON_PNG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.png"));
@@ -43,12 +55,18 @@ export interface PaymentGateContext {
   readonly requestSha256: string;
   readonly snapshotSha256: string;
   readonly signal?: AbortSignal;
+  readonly precheck?: () => void;
 }
 
 export type PaymentGateResult =
   | {
       readonly action: "allow";
       readonly responseHeaders?: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly action: "tool_error";
+      readonly errorName: string;
+      readonly message: string;
     }
   | {
       readonly action: "reject";
@@ -74,6 +92,9 @@ export interface PaidMcpServerDeps {
   readonly apiKeyStore?: ApiKeyStore;
   readonly freeTrialStore?: FreeTrialStore;
   readonly welcomeEmailSender?: WelcomeEmailSender;
+  readonly isReady?: () => boolean;
+  readonly rateLimiter?: IpRateLimiter;
+  readonly rateLimits?: Partial<UnauthenticatedRateLimitConfig> | false;
 }
 
 class PayloadTooLargeError extends Error {
@@ -242,7 +263,54 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     apiKeyStore,
     freeTrialStore,
     welcomeEmailSender,
+    isReady = () => true,
   } = deps;
+  const rateLimiter: IpRateLimiter | null =
+    deps.rateLimits === false ? null : deps.rateLimiter ?? new InMemoryIpRateLimiter();
+  const rateLimitConfig: UnauthenticatedRateLimitConfig = {
+    ...DEFAULT_RATE_LIMITS,
+    ...(deps.rateLimits === false ? {} : deps.rateLimits),
+  };
+
+  function enforceRateLimit(
+    req: IncomingMessage,
+    res: ServerResponse,
+    bucket: "mcp_discovery" | "checkout_success" | "public_pages"
+  ): boolean {
+    if (!rateLimiter) {
+      return true;
+    }
+    const maxRequests =
+      bucket === "mcp_discovery"
+        ? rateLimitConfig.mcpDiscoveryPerMinute
+        : bucket === "checkout_success"
+          ? rateLimitConfig.checkoutSuccessPerMinute
+          : rateLimitConfig.publicPagesPerMinute;
+    const decision = rateLimiter.check(
+      bucket,
+      extractClientIp(req),
+      maxRequests,
+      rateLimitConfig.windowMs
+    );
+    if (decision.allowed) {
+      return true;
+    }
+    applySecurityHeaders(res, { noStore: true });
+    sendJson(
+      res,
+      429,
+      {
+        error: "rate_limit_exceeded",
+        message: "Too many requests. Retry after Retry-After seconds.",
+      },
+      {
+        "Retry-After": String(decision.retryAfterSec),
+        "X-RateLimit-Limit": String(decision.limit),
+        "X-RateLimit-Remaining": "0",
+      }
+    );
+    return false;
+  }
 
   if (config.NODE_ENV === "production" && !paymentGate) {
     throw new Error("Production mode requires a configured paymentGate.");
@@ -333,6 +401,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     if (
       config.EDGE_ORIGIN_SECRET &&
       pathname !== "/health" &&
+      pathname !== "/ready" &&
       !hasValidEdgeSecret(req, config.EDGE_ORIGIN_SECRET)
     ) {
       applySecurityHeaders(res, { noStore: true });
@@ -347,6 +416,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       if (method !== "GET" && method !== "HEAD") {
         applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
         return;
       }
       applySecurityHeaders(res, { contentSecurityPolicy: LANDING_PAGE_CSP });
@@ -364,6 +436,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
       applySecurityHeaders(res, { contentSecurityPolicy: PRIVACY_PAGE_CSP });
       const html = renderPrivacyPage();
       res.statusCode = 200;
@@ -374,11 +449,12 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/robots.txt") {
-      applySecurityHeaders(res);
       if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
+      applySecurityHeaders(res);
       const robotsTxt = renderRobotsTxt(config);
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -388,11 +464,12 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/sitemap.xml") {
-      applySecurityHeaders(res);
       if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
+      applySecurityHeaders(res);
       const sitemapXml = renderSitemapXml(config, snapshotStore.getMetadata());
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/xml; charset=utf-8");
@@ -404,6 +481,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     if (pathname === "/try" || pathname === "/uk-cbam-2027") {
       const csp = pathname === "/uk-cbam-2027" ? CBAM_PAGE_CSP : PLAYGROUND_PAGE_CSP;
       if (method === "GET" || method === "HEAD") {
+        if (!enforceRateLimit(req, res, "public_pages")) {
+          return;
+        }
         applySecurityHeaders(res, { contentSecurityPolicy: csp });
         const meta = snapshotStore.getMetadata();
         const html =
@@ -521,12 +601,35 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       return;
     }
 
-    if (pathname === "/llms.txt") {
-      applySecurityHeaders(res);
+    if (pathname === "/ready") {
+      applySecurityHeaders(res, { noStore: true });
       if (method !== "GET") {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
         return;
       }
+      if (!isReady()) {
+        sendJson(res, 503, { status: "not_ready", reason: "draining" });
+        return;
+      }
+      const meta = snapshotStore.getMetadata();
+      sendJson(res, 200, {
+        status: "ready",
+        snapshotSha256: meta.sqliteSha256,
+        builtAtUtc: meta.builtAtUtc,
+      });
+      return;
+    }
+
+    if (pathname === "/llms.txt") {
+      if (method !== "GET") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
+      applySecurityHeaders(res);
       const body = renderLlmsTxt(config, registry, snapshotStore.getMetadata());
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -588,6 +691,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       if (method !== "GET" && method !== "HEAD") {
         applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "checkout_success")) {
         return;
       }
       const sessionId = parsedUrl.searchParams.get("session_id")?.trim() ?? "";
@@ -661,6 +767,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       try {
         parsedBody = JSON.parse(rawBytes.toString("utf8")) as unknown;
       } catch {
+        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+          return;
+        }
         sendJson(res, 400, {
           jsonrpc: "2.0",
           id: null,
@@ -670,6 +779,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       }
 
       if (Array.isArray(parsedBody)) {
+        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+          return;
+        }
         sendJson(res, 400, {
           jsonrpc: "2.0",
           id: null,
@@ -679,6 +791,11 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       }
 
       const toolCallName = extractToolCallName(parsedBody);
+      if (toolCallName === null) {
+        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+          return;
+        }
+      }
       if (toolCallName !== null) {
         const msg = parsedBody as Record<string, unknown>;
         const rawId = msg["id"];
@@ -686,6 +803,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
           typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : null;
 
         if (!toolCallName || !registry.has(toolCallName)) {
+          if (!enforceRateLimit(req, res, "mcp_discovery")) {
+            return;
+          }
           sendJson(res, 404, {
             jsonrpc: "2.0",
             id: reqId,
@@ -735,6 +855,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
 
         if (paymentGate) {
           const requestSha256 = createHash("sha256").update(rawBytes).digest("hex");
+          const toolPrecheck = tool.precheck;
           const gateResult = await paymentGate({
             req,
             toolName: tool.name,
@@ -743,9 +864,35 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             requestSha256,
             snapshotSha256: snapshotStore.getMetadata().sqliteSha256,
             signal: controller.signal,
+            ...(toolPrecheck ? { precheck: () => toolPrecheck(validation.data) } : {}),
           });
 
           if (res.destroyed || res.closed || controller.signal.aborted) {
+            return;
+          }
+
+          if (gateResult.action === "tool_error") {
+            sendJson(
+              res,
+              200,
+              {
+                jsonrpc: "2.0",
+                id: reqId,
+                result: {
+                  isError: true,
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        error: gateResult.errorName,
+                        message: gateResult.message,
+                      }),
+                    },
+                  ],
+                },
+              },
+              { "X-TradeCheck-Billed": "false" }
+            );
             return;
           }
 
@@ -850,17 +997,19 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             validation.error.message;
           state = { kind: "validation_error", toolName, message: detail };
         } else {
-          const trial = await freeTrialStore.consumeTrialCall({
-            clientIp: extractClientIp(req),
-            toolName,
-            priceUsd: tool.priceUsd,
-            dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
-            globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
-          });
-          if (!trial.ok) {
-            state = { kind: "quota_exceeded", toolName, message: trial.reason };
-          } else {
-            try {
+          try {
+            const toolPrecheck = tool.precheck;
+            const trial = await freeTrialStore.consumeTrialCall({
+              clientIp: extractClientIp(req),
+              toolName,
+              priceUsd: tool.priceUsd,
+              dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
+              globalDailyCap: config.FREE_TRIAL_GLOBAL_DAILY_CAP,
+              ...(toolPrecheck ? { precheck: () => toolPrecheck(validation.data) } : {}),
+            });
+            if (!trial.ok) {
+              state = { kind: "quota_exceeded", toolName, message: trial.reason };
+            } else {
               const result = await registry.invoke(toolName, validation.data);
               state = {
                 kind: "success",
@@ -870,16 +1019,22 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
                 trialRemaining: trial.trialRemaining,
                 dailyLimit: trial.dailyLimit,
               };
-            } catch (err: unknown) {
-              if (err instanceof SnapshotMissError) {
-                state = {
-                  kind: "validation_error",
-                  toolName,
-                  message: `No snapshot record found for '${err.lookupKey}' in '${err.domain}'.`,
-                };
-              } else {
-                throw err;
-              }
+            }
+          } catch (err: unknown) {
+            if (err instanceof SnapshotMissError) {
+              state = {
+                kind: "validation_error",
+                toolName,
+                message: `No snapshot record found for '${err.lookupKey}' in '${err.domain}'.`,
+              };
+            } else if (err instanceof CurrencyMismatchError) {
+              state = {
+                kind: "validation_error",
+                toolName,
+                message: err.message,
+              };
+            } else {
+              throw err;
             }
           }
         }

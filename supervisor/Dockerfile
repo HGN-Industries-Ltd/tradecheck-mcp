@@ -22,7 +22,7 @@ RUN npm ci
 
 COPY supervisor/pyproject.toml /app/supervisor/pyproject.toml
 COPY supervisor /app/supervisor
-RUN pip install --no-cache-dir -e "/app/supervisor[dev]"
+RUN pip install --no-cache-dir -e "/app/supervisor[dev,agent]"
 
 COPY tsconfig.json vitest.config.ts ./
 COPY src /app/src

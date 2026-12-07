@@ -11,4 +11,4 @@ docs
 *.log
 *.md
 !public/llms.txt
-data/paidmcp_test_fixture.*
+data/

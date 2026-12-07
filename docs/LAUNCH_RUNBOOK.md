@@ -7,7 +7,7 @@ Set your project variables:
 $PROJECT_ID = "your-gcp-project-id"
 $REGION = "europe-west2"
 $AR_REPO = "paidmcp"
-$PUBLIC_DOMAIN = "https://api.paidmcp.dev"
+$PUBLIC_DOMAIN = "https://mcp.hgn.industries"
 ```
 
 ### 1.1 Enable APIs & Create Artifact Registry + GCS Buckets
@@ -89,13 +89,13 @@ gcloud projects add-iam-policy-binding $PROJECT_ID `
 ## 2. Build & Deploy Plane 1 (Zero-Token Deterministic MCP Server)
 
 ### 2.1 Build & Push Plane 1 Image Remotely via Cloud Build (Zero Local Docker)
-Pass `--ignore-file=.dockerignore` so Cloud Build includes the gitignored `data/paidmcp.sqlite` + `data/snapshot_manifest.json` seed files copied by `Dockerfile`:
+Plane 1 bootstraps and verifies the SQLite snapshot from `GCS_SNAPSHOT_BUCKET` on cold start if local seed files are not present, so clean git checkouts build without baking local data files:
 ```powershell
 $PLANE1_IMAGE = "${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/plane1:latest"
-gcloud builds submit --ignore-file=.dockerignore --tag $PLANE1_IMAGE .
+gcloud builds submit --tag $PLANE1_IMAGE .
 ```
 
-### 2.2 Deploy Unified Service (`ACTIVE_PACKS=all`, 11 Tools)
+### 2.2 Deploy Unified Service (`ACTIVE_PACKS=all`, 20 Tools)
 ```powershell
 gcloud run deploy paidmcp-api `
   --image=$PLANE1_IMAGE `
@@ -142,7 +142,7 @@ gcloud run jobs deploy paidmcp-supervisor `
   --tasks=1 `
   --max-retries=0 `
   --task-timeout=15m `
-  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=your-org/PaidMCP,DEAD_LETTER_EMAIL=ops@paidmcp.dev" `
+  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=HGN-ind/tradecheck-mcp,DEAD_LETTER_EMAIL=ops@hgn.industries" `
   --set-secrets="RESEND_API_KEY=RESEND_API_KEY:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest"
 
 # Scope scheduler invoker permission strictly to the supervisor job
@@ -171,13 +171,13 @@ gcloud scheduler jobs create http paidmcp-daily-supervisor `
 2. **Stripe UK Entity & Stripe Directory:**
    - Complete Stripe UK business KYC and enable **Machine Payments Protocol (MPP / Shared Payment Tokens)**.
    - Create a `$29/mo` Stripe Checkout Payment Link (1,500 calls/mo key provisioning) and set `STRIPE_CHECKOUT_URL`.
-   - Verify `https://api.paidmcp.dev/llms.txt` publicly advertises `STRIPE_PROFILE_ID`, tool catalog, and prices.
-   - Send Stripe Directory listing submission to **`machine-payments@stripe.com`** with `STRIPE_PROFILE_ID`, `https://api.paidmcp.dev/llms.txt`, and `https://api.paidmcp.dev/mcp`.
+   - Verify `https://mcp.hgn.industries/llms.txt` publicly advertises `STRIPE_PROFILE_ID`, tool catalog, and prices.
+   - Send Stripe Directory listing submission to **`machine-payments@stripe.com`** with `STRIPE_PROFILE_ID`, `https://mcp.hgn.industries/llms.txt`, and `https://mcp.hgn.industries/mcp`.
 3. **Glama ("A" Security Grade):**
    - Submit repository and live MCP endpoint to Glama.
    - Confirm `SECURITY.md`, read-only container hygiene, zero LLM tokens on Plane 1, and strict Zod schemas achieve an **"A" security grade** badge.
-4. **MCP Marketplace (85% Revenue Share):**
+4. **MCP Marketplace Tier:**
    - Register the server with `$29/mo` (1,500 calls/mo) subscription tier and tiered metered pricing (`$0.03` / `$0.06` / `$0.07`).
    - Connect Stripe Connect UK payouts and configure `MCP_MARKETPLACE_API_KEY` + `MCP_MARKETPLACE_VERIFY_URL`.
 5. **Cross-List on Active Agent Directories:**
-   - Submit canonical `POST https://api.paidmcp.dev/mcp` and `GET https://api.paidmcp.dev/llms.txt` to **PulseMCP**, **`mcp.so`**, and the **Official MCP Registry** (`registry.modelcontextprotocol.io`). *(Note: Smithery retired its proxy/CLI/accounts on Oct 31, 2026 and now operates solely as a curated non-proxied directory powered by Arcade.dev showing direct MCP URLs.)*
+   - Submit canonical `POST https://mcp.hgn.industries/mcp` and `GET https://mcp.hgn.industries/llms.txt` to **PulseMCP**, **`mcp.so`**, and the **Official MCP Registry** (`registry.modelcontextprotocol.io`). *(Note: Smithery retired its proxy/CLI/accounts on Oct 31, 2026 and now operates solely as a curated non-proxied directory powered by Arcade.dev showing direct MCP URLs.)*

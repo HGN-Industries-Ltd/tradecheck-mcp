@@ -408,7 +408,11 @@ export function renderLandingPage(
             const stripeCell = stripeActive
               ? `<td class="mono num">$${Math.max(tool.priceUsd, STRIPE_MPP_MIN_AMOUNT_USD).toFixed(2)}</td>`
               : "";
-            return `<tr><td class="mono">${escapeHtml(tool.name)}</td><td><span class="badge">${escapeHtml(tool.packId ?? "custom")}</span></td><td class="mono num">$${tool.priceUsd.toFixed(2)}</td>${stripeCell}<td>${escapeHtml(tool.description)}</td></tr>`;
+            const previewBadge =
+              tool.coverageTier === "preview_sample"
+                ? ` <span class="badge">Preview (sample)</span>`
+                : "";
+            return `<tr><td class="mono">${escapeHtml(tool.name)}${previewBadge}</td><td><span class="badge">${escapeHtml(tool.packId ?? "custom")}</span></td><td class="mono num">$${tool.priceUsd.toFixed(2)}</td>${stripeCell}<td>${escapeHtml(tool.description)}</td></tr>`;
           })
           .join("")}</tbody></table></div>`
       : `<div class="notice"><strong>No tools registered:</strong> Check <code>ACTIVE_PACKS</code> configuration and snapshot integrity.</div>`;

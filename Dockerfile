@@ -20,9 +20,9 @@ COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY public ./public
-COPY data/paidmcp.sqlite data/snapshot_manifest.json ./data/
 
-RUN addgroup -S -g 1001 paidmcp && adduser -S -u 1001 -G paidmcp paidmcp \
+RUN mkdir -p /app/data \
+    && addgroup -S -g 1001 paidmcp && adduser -S -u 1001 -G paidmcp paidmcp \
     && chown -R paidmcp:paidmcp /app
 USER 1001:1001
 

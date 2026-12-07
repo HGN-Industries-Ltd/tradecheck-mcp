@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { FatalUpstreamHttpError } from "../../src/http/strict_fetch.js";
+import { FirestoreX402ReplayStore } from "../../src/payments/x402_replay_store.js";
 import {
   BASE_CAIP2_NETWORK,
   BASE_USDC_ASSET,
@@ -225,5 +226,142 @@ describe("x402 facilitator verifier & codec", () => {
       /client_disconnected_mid_verify/
     );
     expect(abortFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks cross-instance replays via FirestoreX402ReplayStore, releases failed in-flight claims, and expires stale locks", async () => {
+    const docs = new Map<string, Record<string, unknown>>();
+    const makeDocRef = (id: string) => ({
+      id,
+      get: async () => {
+        const val = docs.get(id);
+        return {
+          exists: val !== undefined,
+          data: () => (val ? structuredClone(val) : undefined),
+        };
+      },
+    });
+    const fakeFirestore = {
+      collection: (_name: string) => ({
+        doc: (id: string) => makeDocRef(id),
+      }),
+      runTransaction: async <T>(
+        fn: (tx: {
+          get: (ref: ReturnType<typeof makeDocRef>) => Promise<unknown>;
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => void;
+          delete: (ref: ReturnType<typeof makeDocRef>) => void;
+        }) => Promise<T>
+      ): Promise<T> => {
+        const tx = {
+          get: (ref: ReturnType<typeof makeDocRef>) => ref.get(),
+          set: (ref: ReturnType<typeof makeDocRef>, data: Record<string, unknown>) => {
+            docs.set(ref.id, structuredClone(data));
+          },
+          delete: (ref: ReturnType<typeof makeDocRef>) => {
+            docs.delete(ref.id);
+          },
+        };
+        return fn(tx);
+      },
+    };
+
+    let nowMs = 1_700_000_000_000;
+    const sharedStore = new FirestoreX402ReplayStore({
+      firestore: fakeFirestore as never,
+      nowFn: () => nowMs,
+      inFlightTtlMs: 60_000,
+    });
+
+    let releaseVerify!: () => void;
+    const verifyGate = new Promise<void>((resolve) => {
+      releaseVerify = resolve;
+    });
+    const instanceAFetch = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/verify")) {
+        await verifyGate;
+        return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ success: true, transaction: "0xshared_tx_1", network: BASE_CAIP2_NETWORK }),
+        { status: 200 }
+      );
+    });
+    const instanceBFetch = vi.fn<typeof fetch>();
+
+    const instanceA = new X402FacilitatorVerifier({
+      facilitatorUrl: "https://x402.org/facilitator",
+      fetchImpl: instanceAFetch,
+      replayStore: sharedStore,
+    });
+    const instanceB = new X402FacilitatorVerifier({
+      facilitatorUrl: "https://x402.org/facilitator",
+      fetchImpl: instanceBFetch,
+      replayStore: sharedStore,
+    });
+
+    const sigShared = Buffer.from(JSON.stringify({ signature: "0xshared_sig_1" })).toString("base64");
+    const pendingA = instanceA.verifyAndSettle(sigShared, requirement);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Concurrent claim from instance B is blocked while A is in flight
+    const concurrentB = await instanceB.verifyAndSettle(sigShared, requirement);
+    expect(concurrentB.outcome.ok).toBe(false);
+    expect(instanceBFetch).not.toHaveBeenCalled();
+
+    releaseVerify();
+    const resA = await pendingA;
+    expect(resA.outcome).toEqual({
+      ok: true,
+      rail: "x402",
+      settlementId: "0xshared_tx_1",
+    });
+
+    // Replay of already-settled signature on instance B is blocked permanently even after TTL
+    nowMs += 300_000;
+    const replaySigB = await instanceB.verifyAndSettle(sigShared, requirement);
+    expect(replaySigB.outcome.ok).toBe(false);
+    expect(instanceBFetch).not.toHaveBeenCalled();
+
+    // Distinct signature returning an already-settled transaction ID is blocked on instance B
+    instanceBFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, transaction: "0xshared_tx_1", network: BASE_CAIP2_NETWORK }),
+          { status: 200 }
+        )
+      );
+    const sigOtherSameTx = Buffer.from(JSON.stringify({ signature: "0xother_sig_1" })).toString("base64");
+    const replayTxB = await instanceB.verifyAndSettle(sigOtherSameTx, requirement);
+    expect(replayTxB.outcome.ok).toBe(false);
+
+    // Failed /verify releases the in_flight claim so a fresh retry isn't wedged
+    instanceBFetch.mockReset();
+    instanceBFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: false, invalidReason: "bad_sig" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ isValid: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ success: true, transaction: "0xfresh_tx_2", network: BASE_CAIP2_NETWORK }),
+          { status: 200 }
+        )
+      );
+    const sigRetry = Buffer.from(JSON.stringify({ signature: "0xretry_sig" })).toString("base64");
+    expect((await instanceB.verifyAndSettle(sigRetry, requirement)).outcome.ok).toBe(false);
+    expect((await instanceB.verifyAndSettle(sigRetry, requirement)).outcome).toEqual({
+      ok: true,
+      rail: "x402",
+      settlementId: "0xfresh_tx_2",
+    });
+
+    // Stale un-released in_flight lock expires after TTL
+    expect(await sharedStore.claimSignature("stale_sig_hash")).toBe("claimed");
+    expect(await sharedStore.claimSignature("stale_sig_hash")).toBe("in_flight");
+    nowMs += 60_001;
+    expect(await sharedStore.claimSignature("stale_sig_hash")).toBe("claimed");
+
+    // Calling releaseSignature on a settled signature must never delete settlement record
+    await sharedStore.markSettled("perm_sig_hash", "0xperm_tx");
+    await sharedStore.releaseSignature("perm_sig_hash");
+    expect(await sharedStore.claimSignature("perm_sig_hash")).toBe("settled");
   });
 });

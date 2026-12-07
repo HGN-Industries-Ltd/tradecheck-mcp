@@ -999,3 +999,312 @@ def test_runner_logs_scrubbed_halt_payload_to_stderr_before_dead_letter_dispatch
     assert "run-stderr-diag" in captured.err
     assert "[REDACTED]" in captured.err
     assert "re_super_secret_token_999" not in captured.err
+
+
+def test_repair_agent_passes_auth_mode_to_google_antigravity_subagent_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_configs: list[Any] = []
+    fake_sdk = types.ModuleType("google_antigravity")
+    fake_sdk.types = types.SimpleNamespace(  # type: ignore[attr-defined]
+        SubagentConfig=lambda **kwargs: (
+            captured_configs.append(kwargs) or types.SimpleNamespace(**kwargs)
+        )
+    )
+    fake_sdk.run_subagent = lambda subagent_cfg, **kwargs: types.SimpleNamespace(  # type: ignore[attr-defined]
+        summary=f"ran {subagent_cfg.auth_mode}",
+        modified_files=(),
+        tokens_used=250,
+        tool_calls=(),
+    )
+    monkeypatch.setitem(sys.modules, "google_antigravity", fake_sdk)
+
+    api_cfg = load_supervisor_config(_base_env())
+    api_agent = GeminiHydrogenRepairAgent(api_cfg)
+    api_res = api_agent.attempt_repair(
+        pack_id="tariff",
+        drift_details=_sample_drift_report("tariff").drifts,
+        attempt_number=1,
+    )
+    assert api_res.summary == "ran gemini_api_key"
+    assert captured_configs[-1]["auth_mode"] == "gemini_api_key"
+
+    vertex_cfg = load_supervisor_config(
+        _base_env(
+            GEMINI_API_KEY="",
+            GOOGLE_GENAI_USE_VERTEXAI="true",
+            GOOGLE_CLOUD_PROJECT="paidmcp-prod",
+        )
+    )
+    vertex_agent = GeminiHydrogenRepairAgent(vertex_cfg)
+    vertex_res = vertex_agent.attempt_repair(
+        pack_id="tariff",
+        drift_details=_sample_drift_report("tariff").drifts,
+        attempt_number=1,
+    )
+    assert vertex_res.summary == "ran vertex_ai"
+    assert captured_configs[-1]["auth_mode"] == "vertex_ai"
+
+
+def test_repair_agent_google_antigravity_namespace_sdk_fallback_auth_and_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(sys.modules, "google_antigravity", raising=False)
+
+    created_configs: list[dict[str, Any]] = []
+    sent_prompts: list[str] = []
+
+    class FakeModelAPIRetryConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.max_retries = kwargs.get("max_retries")
+            self.kwargs = kwargs
+
+    class FakeRetryConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.api_retry = kwargs.get("api_retry")
+            self.kwargs = kwargs
+
+    class FakeLocalAgentConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            created_configs.append(kwargs)
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class FakeText:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+    class FakeToolCall:
+        def __init__(self, name: str, args: dict[str, Any], canonical_path: str | None = None) -> None:
+            self.name = name
+            self.args = args
+            self.canonical_path = canonical_path
+
+    class FakeUsageMetadata:
+        def __init__(self, total_token_count: int) -> None:
+            self.total_token_count = total_token_count
+
+    class FakeChatResponse:
+        def __init__(self) -> None:
+            self.usage_metadata = FakeUsageMetadata(total_token_count=1850)
+
+        async def resolve(self) -> list[Any]:
+            return [
+                FakeToolCall(
+                    name="edit_file",
+                    args={"path": "supervisor/upstream_sources.py"},
+                    canonical_path="supervisor/upstream_sources.py",
+                ),
+                FakeText("Repaired upstream parser"),
+            ]
+
+        async def text(self) -> str:
+            return "Repaired upstream parser"
+
+    class FakeAgent:
+        def __init__(self, config: FakeLocalAgentConfig) -> None:
+            self.config = config
+
+        async def __aenter__(self) -> FakeAgent:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def chat(self, prompt: str) -> FakeChatResponse:
+            sent_prompts.append(prompt)
+            return FakeChatResponse()
+
+    fake_google = types.ModuleType("google")
+    fake_google.__path__ = []  # type: ignore[attr-defined]
+    fake_ga = types.ModuleType("google.antigravity")
+    fake_ga.Agent = FakeAgent  # type: ignore[attr-defined]
+    fake_ga.LocalAgentConfig = FakeLocalAgentConfig  # type: ignore[attr-defined]
+    fake_ga.RetryConfig = FakeRetryConfig  # type: ignore[attr-defined]
+    fake_ga.ModelAPIRetryConfig = FakeModelAPIRetryConfig  # type: ignore[attr-defined]
+    fake_google.antigravity = fake_ga  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.antigravity", fake_ga)
+
+    # 1. gemini_api_key mode
+    api_cfg = load_supervisor_config(_base_env())
+    api_agent = GeminiHydrogenRepairAgent(api_cfg)
+    api_res = api_agent.attempt_repair(
+        pack_id="tariff",
+        drift_details=_sample_drift_report("tariff").drifts,
+        attempt_number=1,
+    )
+    assert api_res.summary == "Repaired upstream parser"
+    assert api_res.tokens_used == 1850
+    assert api_res.modified_files == ("supervisor/upstream_sources.py",)
+    assert api_res.tool_calls == (
+        ToolInvocation(tool_name="edit_file", args={"path": "supervisor/upstream_sources.py"}),
+    )
+    assert created_configs[-1]["api_key"] == "billed-gemini-api-key"
+    assert created_configs[-1]["vertex"] is False
+    assert created_configs[-1]["model"] == "gemini-4-hydrogen"
+    assert created_configs[-1]["retry_config"].api_retry.max_retries == 0
+    assert "tariff" in sent_prompts[-1]
+
+    # 2. vertex_ai mode
+    vertex_cfg = load_supervisor_config(
+        _base_env(
+            GEMINI_API_KEY="",
+            GOOGLE_GENAI_USE_VERTEXAI="true",
+            GOOGLE_CLOUD_PROJECT="paidmcp-prod",
+            GOOGLE_CLOUD_LOCATION="us-central1",
+        )
+    )
+    vertex_agent = GeminiHydrogenRepairAgent(vertex_cfg)
+    vertex_res = vertex_agent.attempt_repair(
+        pack_id="sanctions",
+        drift_details=_sample_drift_report("sanctions").drifts,
+        attempt_number=1,
+    )
+    assert vertex_res.tokens_used == 1850
+    assert created_configs[-1]["vertex"] is True
+    assert created_configs[-1]["project"] == "paidmcp-prod"
+    assert created_configs[-1]["location"] == "us-central1"
+    assert created_configs[-1]["retry_config"].api_retry.max_retries == 0
+
+    # 3. Missing both google_antigravity and google.antigravity raises RuntimeError
+    monkeypatch.delitem(sys.modules, "google.antigravity", raising=False)
+    monkeypatch.delattr(fake_google, "antigravity", raising=False)
+    real_import_module = __import__("importlib").import_module
+
+    def _missing_sdk_import(name: str, package: str | None = None) -> Any:
+        if name in {"google_antigravity", "google.antigravity"}:
+            raise ModuleNotFoundError(name)
+        return real_import_module(name, package)
+
+    monkeypatch.setattr("supervisor.repair_agent.importlib.import_module", _missing_sdk_import)
+    with pytest.raises(RuntimeError, match=r"pip install '\.\[agent\]'"):
+        GeminiHydrogenRepairAgent(api_cfg).attempt_repair(
+            pack_id="tariff",
+            drift_details=_sample_drift_report("tariff").drifts,
+            attempt_number=1,
+        )
+
+
+@respx.mock
+def test_github_pr_publisher_commits_and_pushes_branch_before_opening_pr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    bare_remote = tmp_path / "remote.git"
+    work_repo = tmp_path / "work"
+    subprocess.run(["git", "init", "--bare", str(bare_remote)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "init", "-b", "main", str(work_repo)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "config", "user.email", "sup@paidmcp.dev"], cwd=work_repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "config", "user.name", "PaidMCP Supervisor"], cwd=work_repo, check=True, capture_output=True, text=True)
+
+    tracked_file = work_repo / "parser.py"
+    tracked_file.write_text("VALUE = 'old'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=work_repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=work_repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "remote", "add", "origin", str(bare_remote)], cwd=work_repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=work_repo, check=True, capture_output=True, text=True)
+
+    # Simulate repair agent modifying tracked file
+    tracked_file.write_text("VALUE = 'repaired'\n", encoding="utf-8")
+
+    observed_remote_content_at_pr_time: list[str] = []
+
+    def _handle_pr_post(request: httpx.Request) -> httpx.Response:
+        ref_check = subprocess.run(
+            ["git", "--git-dir", str(bare_remote), "show-ref", "--verify", "refs/heads/supervisor/drift-tariff-1"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert ref_check.returncode == 0
+        blob_show = subprocess.run(
+            ["git", "--git-dir", str(bare_remote), "show", "refs/heads/supervisor/drift-tariff-1:parser.py"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        observed_remote_content_at_pr_time.append(blob_show.stdout)
+        return httpx.Response(
+            201,
+            json={"number": 77, "html_url": "https://github.com/paidmcp/paidmcp/pull/77"},
+        )
+
+    pr_route = respx.post("https://api.github.com/repos/paidmcp/paidmcp/pulls").mock(
+        side_effect=_handle_pr_post
+    )
+
+    pub = GitHubPrPublisher(
+        "paidmcp/paidmcp",
+        "ghp_secret_push_tok",
+        repo_root=work_repo,
+        push_remote_url=str(bare_remote),
+    )
+    receipt = pub.open_drift_pr(
+        branch="supervisor/drift-tariff-1",
+        title="Fix drift",
+        body="Body",
+    )
+    assert receipt.number == 77
+    assert pr_route.call_count == 1
+    assert observed_remote_content_at_pr_time == ["VALUE = 'repaired'\n"]
+
+    # When git push fails, open_drift_pr must raise RuntimeError with token redacted and never call /pulls
+    respx.reset()
+    fail_route = respx.post("https://api.github.com/repos/paidmcp/paidmcp/pulls").mock(
+        return_value=httpx.Response(201, json={"number": 78, "html_url": "https://github.com/paidmcp/paidmcp/pull/78"})
+    )
+    tracked_file.write_text("VALUE = 'repaired-2'\n", encoding="utf-8")
+    bad_pub = GitHubPrPublisher(
+        "paidmcp/paidmcp",
+        "ghp_secret_push_tok",
+        repo_root=work_repo,
+        push_remote_url=str(tmp_path / "missing-remote.git"),
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        bad_pub.open_drift_pr(
+            branch="supervisor/drift-tariff-2",
+            title="Fix drift 2",
+            body="Body",
+        )
+    assert "ghp_secret_push_tok" not in str(exc_info.value)
+    assert fail_route.call_count == 0
+
+    # Also verify token + base64 auth header are redacted if git stderr leaks them
+    import base64
+    from supervisor import publishers as publishers_mod
+
+    secret_tok = "ghp_secret_push_tok"
+    b64_auth = base64.b64encode(f"x-access-token:{secret_tok}".encode("utf-8")).decode("ascii")
+    real_run = subprocess.run
+
+    def _leaking_git_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list) and len(cmd) >= 2 and "push" in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=1,
+                stdout="",
+                stderr=f"fatal: authentication failed for {secret_tok} header={b64_auth}",
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(publishers_mod.subprocess, "run", _leaking_git_run)
+    with pytest.raises(RuntimeError) as leak_exc:
+        pub.open_drift_pr(
+            branch="supervisor/drift-tariff-3",
+            title="Fix drift 3",
+            body="Body",
+        )
+    assert secret_tok not in str(leak_exc.value)
+    assert b64_auth not in str(leak_exc.value)
+    assert "[REDACTED]" in str(leak_exc.value)
+    assert fail_route.call_count == 0
+
+
+def test_supervisor_dockerfile_installs_agent_extra() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile_text = (repo_root / "supervisor" / "Dockerfile").read_text(encoding="utf-8")
+    assert "[dev,agent]" in dockerfile_text

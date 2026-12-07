@@ -45,9 +45,10 @@ export function registerSanctionsPack(
     name: "uk_entity_compliance_check",
     title: "UK Companies House & Sanctions Compliance Check",
     description:
-      "Cross-check a UK Companies House entity and optional officers against UK FCDO and US OFAC sanctions lists and statutory insolvency/status flags, returning a deterministic PASS, REVIEW, or BLOCK decision.",
+      "Cross-check a UK Companies House entity and optional officers against the full live UK FCDO and US OFAC sanctions lists and preview sample statutory insolvency/status flags, returning a deterministic PASS, REVIEW, or BLOCK decision.",
     priceUsd: 0.07,
     packId: "sanctions",
+    coverageTier: "preview_sample",
     inputSchema: UkEntityComplianceInputSchema as unknown as ZodType<UkEntityComplianceInput>,
     execute: (input) => checkUkEntityCompliance(store, input),
   });

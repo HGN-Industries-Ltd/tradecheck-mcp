@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Stripe from "stripe";
 import { Mppx, Store, stripe as mppxStripe } from "mppx/server";
 import { prefersHtmlResponse } from "../server/http_server.js";
@@ -38,6 +39,16 @@ export interface StripeMppVerifierOptions {
   readonly chargeFactory?: MppxChargeFactory;
   readonly tempoDepositAddress?: string;
   readonly mppxStore?: Store.AtomicStore;
+  readonly nowFn?: () => number;
+}
+
+const STRIPE_SPT_IN_FLIGHT_TTL_MS = 120_000;
+
+interface StripeSptReplayRecord {
+  readonly status: "in_flight" | "settled";
+  readonly claimedAtMs?: number;
+  readonly settlementId?: string;
+  readonly settledAtMs?: number;
 }
 
 export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
@@ -85,6 +96,8 @@ export class StripeMppVerifier {
   private readonly profileId: string;
   private readonly browserCheckoutUrl: string;
   private readonly tempoDepositAddress: string | undefined;
+  private readonly replayStore: Store.AtomicStore;
+  private readonly nowFn: () => number;
   private readonly buildMppxHandler: (params: {
     readonly amountUsd: number;
     readonly toolName: string;
@@ -94,6 +107,8 @@ export class StripeMppVerifier {
     this.profileId = options.profileId;
     this.browserCheckoutUrl = options.browserCheckoutUrl;
     this.tempoDepositAddress = options.tempoDepositAddress;
+    this.replayStore = options.mppxStore ?? Store.memory();
+    this.nowFn = options.nowFn ?? (() => Date.now());
 
     if (options.chargeFactory) {
       const injectedFactory = options.chargeFactory;
@@ -227,47 +242,115 @@ export class StripeMppVerifier {
       toolName: params.toolName,
     });
 
-    const outcome = await handler(
-      new Request(params.requestUrl, {
-        method: "POST",
-        headers: { Authorization: trimmed },
-        ...(params.signal ? { signal: params.signal } : {}),
-      })
-    );
+    const guardSptReplay = !this.tempoDepositAddress;
+    const replayKey = guardSptReplay
+      ? `stripe_spt_replay:${createHash("sha256").update(trimmed, "utf8").digest("hex")}`
+      : null;
 
-    if (outcome.status !== 200) {
-      if (outcome.challenge.body && !outcome.challenge.bodyUsed) {
-        await outcome.challenge.body.cancel();
+    if (replayKey) {
+      const nowMs = this.nowFn();
+      const claimed = await this.replayStore.update(replayKey, (current) => {
+        const record = current as StripeSptReplayRecord | null;
+        if (
+          record &&
+          (record.status === "settled" ||
+            (record.status === "in_flight" &&
+              typeof record.claimedAtMs === "number" &&
+              nowMs - record.claimedAtMs <= STRIPE_SPT_IN_FLIGHT_TTL_MS))
+        ) {
+          return { op: "noop", result: false };
+        }
+        return {
+          op: "set",
+          value: { status: "in_flight", claimedAtMs: nowMs } satisfies StripeSptReplayRecord,
+          result: true,
+        };
+      });
+      if (!claimed) {
+        return {
+          outcome: {
+            ok: false,
+            rail: "stripe_mpp",
+            reason: "Replayed or duplicate Stripe MPP payment credential.",
+          },
+        };
       }
+    }
+
+    let settled = false;
+    try {
+      const outcome = await handler(
+        new Request(params.requestUrl, {
+          method: "POST",
+          headers: { Authorization: trimmed },
+          ...(params.signal ? { signal: params.signal } : {}),
+        })
+      );
+
+      if (outcome.status !== 200) {
+        if (outcome.challenge.body && !outcome.challenge.bodyUsed) {
+          await outcome.challenge.body.cancel();
+        }
+        return {
+          outcome: {
+            ok: false,
+            rail: "stripe_mpp",
+            reason: "Stripe MPP payment verification failed",
+          },
+        };
+      }
+
+      const receiptResponse = outcome.withReceipt(new Response(null, { status: 200 }));
+      const paymentReceiptHeader = receiptResponse.headers.get("payment-receipt");
+      if (!paymentReceiptHeader) {
+        throw new Error("Stripe MPP verified payment without emitting Payment-Receipt header.");
+      }
+
+      const receiptMeta = parseReceiptMetadata(paymentReceiptHeader);
+      const settledAmountUsd =
+        receiptMeta.method === "tempo"
+          ? params.amountUsd
+          : effectiveStripeMppAmountUsd(params.amountUsd);
+
+      if (replayKey) {
+        await this.replayStore.update(replayKey, () => ({
+          op: "set",
+          value: {
+            status: "settled",
+            settlementId: receiptMeta.settlementId,
+            settledAtMs: this.nowFn(),
+          } satisfies StripeSptReplayRecord,
+          result: undefined,
+        }));
+      }
+      settled = true;
+
       return {
         outcome: {
-          ok: false,
+          ok: true,
           rail: "stripe_mpp",
-          reason: "Stripe MPP payment verification failed",
+          settlementId: receiptMeta.settlementId,
         },
+        paymentReceiptHeader,
+        settledAmountUsd,
       };
+    } finally {
+      if (replayKey && !settled) {
+        try {
+          await this.replayStore.update(replayKey, (current) => {
+            const record = current as StripeSptReplayRecord | null;
+            if (record?.status === "in_flight") {
+              return { op: "delete", result: undefined };
+            }
+            return { op: "noop", result: undefined };
+          });
+        } catch (cleanupErr: unknown) {
+          const message = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+          process.stderr.write(
+            `${JSON.stringify({ severity: "ERROR", event: "stripe_mpp_replay_release_failed", error: message })}\n`
+          );
+        }
+      }
     }
-
-    const receiptResponse = outcome.withReceipt(new Response(null, { status: 200 }));
-    const paymentReceiptHeader = receiptResponse.headers.get("payment-receipt");
-    if (!paymentReceiptHeader) {
-      throw new Error("Stripe MPP verified payment without emitting Payment-Receipt header.");
-    }
-
-    const receiptMeta = parseReceiptMetadata(paymentReceiptHeader);
-    const settledAmountUsd =
-      receiptMeta.method === "tempo"
-        ? params.amountUsd
-        : effectiveStripeMppAmountUsd(params.amountUsd);
-
-    return {
-      outcome: {
-        ok: true,
-        rail: "stripe_mpp",
-        settlementId: receiptMeta.settlementId,
-      },
-      paymentReceiptHeader,
-      settledAmountUsd,
-    };
   }
 }

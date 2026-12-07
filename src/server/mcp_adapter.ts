@@ -6,6 +6,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { ZodError, z } from "zod";
+import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import { SnapshotMissError } from "../storage/snapshot_store.js";
 import { DeterministicToolRegistry, ToolNotFoundError } from "../tools/registry.js";
 
@@ -101,6 +102,7 @@ export function createMcpServer(registry: DeterministicToolRegistry): Server {
       if (
         error instanceof ToolNotFoundError ||
         error instanceof SnapshotMissError ||
+        error instanceof CurrencyMismatchError ||
         error instanceof ZodError
       ) {
         return {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import re
 from collections.abc import Callable, Sequence
@@ -102,38 +103,131 @@ class GeminiHydrogenRepairAgent:
 
     def _invoke_antigravity_sdk(self, request: RepairAttemptRequest) -> RepairTurnResult:
         validate_http_client_policy(self.config.http_max_retries)
+        spec = self.build_subagent_spec(request)
+        prompt = self._build_repair_prompt(request, config=self.config)
+
         try:
             antigravity_mod = importlib.import_module("google_antigravity")
+        except ModuleNotFoundError:
+            antigravity_mod = None
+
+        if antigravity_mod is not None:
+            types_mod = antigravity_mod.types
+            subagent_cfg = types_mod.SubagentConfig(
+                name=spec["name"],
+                model=spec["model"],
+                thinking_effort=spec["thinking_effort"],
+                system_instruction=spec["system_instruction"],
+                auth_mode=spec["auth_mode"],
+            )
+            raw_result = antigravity_mod.run_subagent(
+                subagent_cfg,
+                prompt=prompt,
+                base_url=self.config.gateway.base_url,
+                max_retries=0,
+            )
+            return RepairTurnResult(
+                summary=str(getattr(raw_result, "summary", "")),
+                modified_files=tuple(getattr(raw_result, "modified_files", ())),
+                tokens_used=int(getattr(raw_result, "tokens_used", 0)),
+                tool_calls=tuple(
+                    ToolInvocation(tool_name=str(tc.tool_name), args=dict(tc.args))
+                    for tc in getattr(raw_result, "tool_calls", ())
+                ),
+            )
+
+        try:
+            sdk = importlib.import_module("google.antigravity")
         except ModuleNotFoundError as exc:
             raise RuntimeError(
                 "Optional dependency 'google-antigravity>=0.1.24' is required for live repair execution; "
                 "install with `pip install '.[agent]'` or pass an injectable model_runner."
             ) from exc
 
-        spec = self.build_subagent_spec(request)
-        types_mod = antigravity_mod.types
-        subagent_cfg = types_mod.SubagentConfig(
-            name=spec["name"],
+        auth_kwargs: dict[str, Any]
+        if self.config.auth_mode == "vertex_ai":
+            auth_kwargs = {
+                "vertex": True,
+                "project": self.config.google_cloud_project,
+                "location": self.config.google_cloud_location,
+            }
+        else:
+            auth_kwargs = {
+                "api_key": self.config.gemini_api_key,
+                "vertex": False,
+            }
+
+        agent_cfg = sdk.LocalAgentConfig(
+            system_instructions=spec["system_instruction"],
             model=spec["model"],
-            thinking_effort=spec["thinking_effort"],
-            system_instruction=spec["system_instruction"],
-        )
-        prompt = self._build_repair_prompt(request, config=self.config)
-        raw_result = antigravity_mod.run_subagent(
-            subagent_cfg,
-            prompt=prompt,
-            base_url=self.config.gateway.base_url,
-            max_retries=0,
-        )
-        return RepairTurnResult(
-            summary=str(getattr(raw_result, "summary", "")),
-            modified_files=tuple(getattr(raw_result, "modified_files", ())),
-            tokens_used=int(getattr(raw_result, "tokens_used", 0)),
-            tool_calls=tuple(
-                ToolInvocation(tool_name=str(tc.tool_name), args=dict(tc.args))
-                for tc in getattr(raw_result, "tool_calls", ())
+            retry_config=sdk.RetryConfig(
+                api_retry=sdk.ModelAPIRetryConfig(max_retries=0)
             ),
+            **auth_kwargs,
         )
+
+        async def _run_turn() -> RepairTurnResult:
+            agent = sdk.Agent(agent_cfg)
+            async with agent:
+                resp = await agent.chat(prompt)
+                chunks: list[Any] = (
+                    list(await resp.resolve()) if hasattr(resp, "resolve") else []
+                )
+                if hasattr(resp, "text"):
+                    summary = str(await resp.text())
+                else:
+                    summary = "".join(
+                        str(getattr(c, "text", ""))
+                        for c in chunks
+                        if hasattr(c, "text") and type(c).__name__ != "Thought"
+                    )
+
+                tool_calls: list[ToolInvocation] = []
+                modified_files: list[str] = []
+                for chunk in chunks:
+                    if (
+                        hasattr(chunk, "name")
+                        and hasattr(chunk, "args")
+                        and not hasattr(chunk, "result")
+                    ):
+                        tool_name = str(getattr(chunk.name, "value", chunk.name))
+                        args = dict(chunk.args or {})
+                        tool_calls.append(ToolInvocation(tool_name=tool_name, args=args))
+                        if tool_name in {"edit_file", "create_file", "write_file"}:
+                            path_val = (
+                                getattr(chunk, "canonical_path", None)
+                                or args.get("path")
+                                or args.get("file_path")
+                                or args.get("TargetFile")
+                            )
+                            if (
+                                isinstance(path_val, str)
+                                and path_val
+                                and path_val not in modified_files
+                            ):
+                                modified_files.append(path_val)
+
+                usage = getattr(resp, "usage_metadata", None)
+                total_tokens = (
+                    getattr(usage, "total_token_count", None)
+                    if usage is not None
+                    else None
+                )
+                if total_tokens is None and usage is not None:
+                    total_tokens = (
+                        int(getattr(usage, "prompt_token_count", 0) or 0)
+                        + int(getattr(usage, "candidates_token_count", 0) or 0)
+                        + int(getattr(usage, "thoughts_token_count", 0) or 0)
+                    )
+
+                return RepairTurnResult(
+                    summary=summary,
+                    modified_files=tuple(modified_files),
+                    tokens_used=int(total_tokens or 0),
+                    tool_calls=tuple(tool_calls),
+                )
+
+        return asyncio.run(_run_turn())
 
     @staticmethod
     def _build_repair_prompt(

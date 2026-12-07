@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { strictFetchJson } from "../http/strict_fetch.js";
 import type { Http402Challenge, VerificationOutcome } from "./types.js";
+import { InMemoryX402ReplayStore, type X402ReplayStore } from "./x402_replay_store.js";
 
 export const BASE_CAIP2_NETWORK = "eip155:8453";
 export const SOLANA_CAIP2_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
 export const BASE_USDC_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const SOLANA_USDC_ASSET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDC_DECIMALS = 6;
-const MAX_SETTLED_REPLAY_ENTRIES = 10_000;
 const MAX_SIGNATURE_HEADER_BYTES = 16_384;
 
 export interface X402PaymentRequirement {
@@ -125,35 +125,48 @@ function validateX402DecodedPayload(
   return "PAYMENT-SIGNATURE payload is missing required x402 proof fields.";
 }
 
-function addBoundedEntry(set: Set<string>, value: string, maxEntries: number): void {
-  if (set.has(value)) {
-    return;
+export function validateX402SignatureHeaderFormat(
+  signatureHeader: string,
+  requirement: X402PaymentRequirement
+): { readonly ok: true; readonly decodedPayload: unknown; readonly signatureHash: string } | { readonly ok: false; readonly reason: string } {
+  const trimmed = signatureHeader.trim();
+  if (!trimmed) {
+    return { ok: false, reason: "Empty PAYMENT-SIGNATURE header." };
   }
-  if (set.size >= maxEntries) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) {
-      set.delete(oldest);
-    }
+  if (Buffer.byteLength(trimmed, "utf8") > MAX_SIGNATURE_HEADER_BYTES) {
+    return { ok: false, reason: "PAYMENT-SIGNATURE header exceeds maximum size." };
   }
-  set.add(value);
+  let decodedPayload: unknown;
+  try {
+    const decodedJson = Buffer.from(trimmed, "base64").toString("utf8");
+    decodedPayload = JSON.parse(decodedJson) as unknown;
+  } catch {
+    return { ok: false, reason: "Malformed Base64 JSON in PAYMENT-SIGNATURE header." };
+  }
+  const validationError = validateX402DecodedPayload(decodedPayload, requirement);
+  if (validationError !== null) {
+    return { ok: false, reason: validationError };
+  }
+  const signatureHash = createHash("sha256").update(trimmed).digest("hex");
+  return { ok: true, decodedPayload, signatureHash };
 }
 
 export class X402FacilitatorVerifier {
   private readonly facilitatorUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
-  private readonly inFlightSignatures = new Set<string>();
-  private readonly settledSignatures = new Set<string>();
-  private readonly settledTransactions = new Set<string>();
+  private readonly replayStore: X402ReplayStore;
 
   constructor(options: {
     readonly facilitatorUrl: string;
     readonly fetchImpl?: typeof fetch;
     readonly timeoutMs?: number;
+    readonly replayStore?: X402ReplayStore;
   }) {
     this.facilitatorUrl = options.facilitatorUrl.replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 5000;
+    this.replayStore = options.replayStore ?? new InMemoryX402ReplayStore();
   }
 
   async verifyAndSettle(
@@ -165,46 +178,20 @@ export class X402FacilitatorVerifier {
       throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
     }
 
-    const trimmed = signatureHeader.trim();
-    if (!trimmed) {
-      return {
-        outcome: { ok: false, rail: "x402", reason: "Empty PAYMENT-SIGNATURE header." },
-      };
-    }
-
-    if (Buffer.byteLength(trimmed, "utf8") > MAX_SIGNATURE_HEADER_BYTES) {
-      return {
-        outcome: { ok: false, rail: "x402", reason: "PAYMENT-SIGNATURE header exceeds maximum size." },
-      };
-    }
-
-    let decodedPayload: unknown;
-    try {
-      const decodedJson = Buffer.from(trimmed, "base64").toString("utf8");
-      decodedPayload = JSON.parse(decodedJson) as unknown;
-    } catch {
+    const parsed = validateX402SignatureHeaderFormat(signatureHeader, requirement);
+    if (!parsed.ok) {
       return {
         outcome: {
           ok: false,
           rail: "x402",
-          reason: "Malformed Base64 JSON in PAYMENT-SIGNATURE header.",
+          reason: parsed.reason,
         },
       };
     }
 
-    const validationError = validateX402DecodedPayload(decodedPayload, requirement);
-    if (validationError !== null) {
-      return {
-        outcome: {
-          ok: false,
-          rail: "x402",
-          reason: validationError,
-        },
-      };
-    }
-
-    const signatureHash = createHash("sha256").update(trimmed).digest("hex");
-    if (this.settledSignatures.has(signatureHash) || this.inFlightSignatures.has(signatureHash)) {
+    const { decodedPayload, signatureHash } = parsed;
+    const claim = await this.replayStore.claimSignature(signatureHash);
+    if (claim !== "claimed") {
       return {
         outcome: {
           ok: false,
@@ -219,7 +206,7 @@ export class X402FacilitatorVerifier {
       paymentRequirements: requirement,
     });
 
-    this.inFlightSignatures.add(signatureHash);
+    let settled = false;
     try {
       const verifyRes = await strictFetchJson(
         `${this.facilitatorUrl}/verify`,
@@ -283,7 +270,7 @@ export class X402FacilitatorVerifier {
         };
       }
 
-      if (this.settledTransactions.has(settleRes.transaction)) {
+      if (await this.replayStore.hasSettledTransaction(settleRes.transaction)) {
         return {
           outcome: {
             ok: false,
@@ -293,8 +280,8 @@ export class X402FacilitatorVerifier {
         };
       }
 
-      addBoundedEntry(this.settledTransactions, settleRes.transaction, MAX_SETTLED_REPLAY_ENTRIES);
-      addBoundedEntry(this.settledSignatures, signatureHash, MAX_SETTLED_REPLAY_ENTRIES);
+      await this.replayStore.markSettled(signatureHash, settleRes.transaction);
+      settled = true;
 
       const receiptPayload = {
         success: true,
@@ -312,7 +299,16 @@ export class X402FacilitatorVerifier {
         responseHeader,
       };
     } finally {
-      this.inFlightSignatures.delete(signatureHash);
+      if (!settled) {
+        try {
+          await this.replayStore.releaseSignature(signatureHash);
+        } catch (cleanupErr: unknown) {
+          const message = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+          process.stderr.write(
+            `${JSON.stringify({ severity: "ERROR", event: "x402_replay_release_failed", signatureHash, error: message })}\n`
+          );
+        }
+      }
     }
   }
 }

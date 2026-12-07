@@ -1,14 +1,21 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Stripe from "stripe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
 import { InMemoryApiKeyStore, type ApiKeyStore } from "../../src/payments/api_key_store.js";
+import { InMemoryFreeTrialStore, type FreeTrialStore } from "../../src/payments/free_trial_store.js";
+import { AppendOnlySettlementLedger } from "../../src/payments/ledger.js";
+import { createHybridPaymentGate } from "../../src/payments/middleware.js";
 import type { WelcomeEmailSender } from "../../src/payments/key_email_sender.js";
 import {
   MAX_MCP_BODY_BYTES,
   createPaidMcpHttpServer,
+  type PaidMcpServerDeps,
   type PaymentGateHandler,
 } from "../../src/server/http_server.js";
 import { ReadOnlySnapshotStore } from "../../src/storage/snapshot_store.js";
@@ -19,7 +26,13 @@ const FIXTURE_MANIFEST = "data/paidmcp_test_fixture.manifest.json";
 async function startTestServer(
   paymentGate?: PaymentGateHandler,
   extraEnv: Record<string, string> = {},
-  extraDeps?: { readonly apiKeyStore?: ApiKeyStore; readonly welcomeEmailSender?: WelcomeEmailSender }
+  extraDeps?: {
+    readonly apiKeyStore?: ApiKeyStore;
+    readonly freeTrialStore?: FreeTrialStore;
+    readonly welcomeEmailSender?: WelcomeEmailSender;
+    readonly isReady?: () => boolean;
+    readonly rateLimits?: PaidMcpServerDeps["rateLimits"];
+  }
 ) {
   const config = loadConfig({
     NODE_ENV: "test",
@@ -37,7 +50,10 @@ async function startTestServer(
     snapshotStore,
     ...(paymentGate ? { paymentGate } : {}),
     ...(extraDeps?.apiKeyStore ? { apiKeyStore: extraDeps.apiKeyStore } : {}),
+    ...(extraDeps?.freeTrialStore ? { freeTrialStore: extraDeps.freeTrialStore } : {}),
     ...(extraDeps?.welcomeEmailSender ? { welcomeEmailSender: extraDeps.welcomeEmailSender } : {}),
+    ...(extraDeps?.isReady ? { isReady: extraDeps.isReady } : {}),
+    ...(extraDeps?.rateLimits !== undefined ? { rateLimits: extraDeps.rateLimits } : {}),
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -870,5 +886,291 @@ describe("PaidMCP Streamable HTTP server", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
     });
     expect(allowedMcp.status).toBe(200);
+  });
+
+  it("exposes /ready without requiring X-Edge-Secret, toggles 200/503 via isReady, and enforces 405 no-store", async () => {
+    let ready = true;
+    const srv = await startTestServer(
+      undefined,
+      { EDGE_ORIGIN_SECRET: "0123456789abcdef0123456789abcdef" },
+      { isReady: () => ready }
+    );
+    closers.push(srv.close);
+
+    const readyRes = await fetch(`${srv.baseUrl}/ready`);
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.headers.get("cache-control")).toBe("no-store");
+    expect(await readyRes.json()).toMatchObject({
+      status: "ready",
+      snapshotSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      builtAtUtc: expect.any(String),
+    });
+
+    ready = false;
+    const drainingRes = await fetch(`${srv.baseUrl}/ready`);
+    expect(drainingRes.status).toBe(503);
+    expect(drainingRes.headers.get("cache-control")).toBe("no-store");
+    expect(await drainingRes.json()).toEqual({ status: "not_ready", reason: "draining" });
+
+    const methodNotAllowed = await fetch(`${srv.baseUrl}/ready`, { method: "POST" });
+    expect(methodNotAllowed.status).toBe(405);
+    expect(methodNotAllowed.headers.get("allow")).toBe("GET");
+    expect(methodNotAllowed.headers.get("cache-control")).toBe("no-store");
+
+    for (const staticPath of ["/robots.txt", "/sitemap.xml", "/llms.txt"]) {
+      const res405 = await fetch(`${srv.baseUrl}${staticPath}`, {
+        method: "POST",
+        headers: { "X-Edge-Secret": "0123456789abcdef0123456789abcdef" },
+      });
+      expect(res405.status).toBe(405);
+      expect(res405.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("never consumes Bearer API keys or free-trial quota on SnapshotMissError or CurrencyMismatchError via POST /mcp or POST /try", async () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "all",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      API_KEY_STORE_MODE: "memory",
+      FREE_TRIAL_DAILY_LIMIT: "2",
+      FREE_TRIAL_GLOBAL_DAILY_CAP: "50",
+    });
+    const snapshotStore = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, snapshotStore);
+    const apiKeyStore = new InMemoryApiKeyStore();
+    const freeTrialStore = new InMemoryFreeTrialStore();
+    const provisioned = await apiKeyStore.provisionFromCheckout({
+      eventId: "evt_http_precheck_1",
+      sessionId: "cs_test_http_precheck_1",
+      tier: "credit_pack",
+      callsToGrant: 5,
+    });
+    if (provisioned.status !== "provisioned") {
+      throw new Error("Expected provisioned");
+    }
+    const ledgerDir = mkdtempSync(join(tmpdir(), "paidmcp-http-precheck-"));
+    const ledger = new AppendOnlySettlementLedger({ localPath: join(ledgerDir, "ledger.jsonl") });
+    const paymentGate = createHybridPaymentGate({
+      config,
+      ledger,
+      apiKeyStore,
+      freeTrialStore,
+    });
+    const srv = createPaidMcpHttpServer({
+      config,
+      registry,
+      snapshotStore,
+      paymentGate,
+      apiKeyStore,
+      freeTrialStore,
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    closers.push(async () => {
+      await new Promise<void>((resolve, reject) =>
+        srv.close((err) => (err ? reject(err) : resolve()))
+      );
+      snapshotStore.close();
+      rmSync(ledgerDir, { recursive: true, force: true });
+    });
+
+    // 1. Bearer API key + unknown tariff code -> 200 isError: true, X-TradeCheck-Billed: false, quota preserved
+    const bearerMiss = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "0101210000" } },
+      }),
+    });
+    expect(bearerMiss.status).toBe(200);
+    expect(bearerMiss.headers.get("x-tradecheck-billed")).toBe("false");
+    const bearerMissJson = (await bearerMiss.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(bearerMissJson.result.isError).toBe(true);
+    expect(bearerMissJson.result.content[0]?.text).toContain("SnapshotMissError");
+
+    // CurrencyMismatchError on freight_landed_cost also returns isError: true (never 500) and preserves quota
+    const bearerCurrency = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "freight_landed_cost",
+          arguments: {
+            originIso2: "DE",
+            destination: "GB",
+            code: "3209100000",
+            customsValue: 1000,
+            freightCost: 50,
+            insuranceCost: 0,
+            currency: "USD",
+            incoterm: "FOB",
+            transportMode: "ROAD",
+          },
+        },
+      }),
+    });
+    expect(bearerCurrency.status).toBe(200);
+    expect(bearerCurrency.headers.get("x-tradecheck-billed")).toBe("false");
+    const bearerCurrencyJson = (await bearerCurrency.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(bearerCurrencyJson.result.isError).toBe(true);
+    expect(bearerCurrencyJson.result.content[0]?.text).toContain("CurrencyMismatchError");
+
+    // Next real Bearer call shows 5 -> 4 (neither miss decremented callsRemaining)
+    const bearerOk = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provisioned.rawKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "3209100000" } },
+      }),
+    });
+    expect(bearerOk.status).toBe(200);
+    expect(bearerOk.headers.get("x-tradecheck-calls-remaining")).toBe("4");
+
+    // 2. Trial token via POST /mcp on unknown tariff code does not consume trial quota
+    const trialMiss = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer tradecheck_trial",
+        "X-Real-Ip": "198.51.100.77",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "tariff_lookup", arguments: { jurisdiction: "GB", code: "0101210000" } },
+      }),
+    });
+    expect(trialMiss.status).toBe(200);
+    expect(trialMiss.headers.get("x-tradecheck-billed")).toBe("false");
+
+    // 3. Browser form POST /try with unknown tariff code renders validation_error and preserves all 2 trial calls
+    const formMiss = await fetch(`${baseUrl}/try`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Real-Ip": "198.51.100.77",
+      },
+      body: "tool=tariff_lookup&jurisdiction=GB&code=0101210000",
+    });
+    expect(formMiss.status).toBe(200);
+    const formMissHtml = await formMiss.text();
+    expect(formMissHtml).toContain("No snapshot record found");
+    expect(formMissHtml).not.toContain("Daily free trial limit");
+
+    const trialOk = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer tradecheck_trial",
+        "X-Real-Ip": "198.51.100.77",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "cbam_scope_check", arguments: { cnCode: "25231000" } },
+      }),
+    });
+    expect(trialOk.status).toBe(200);
+    expect(trialOk.headers.get("x-tradecheck-trial-remaining")).toBe("1");
+  });
+
+  it("rate limits unauthenticated discovery, public pages, and /checkout/success with 429 Retry-After without throttling tools/call", async () => {
+    const revealSpy = vi.fn(async () => ({ status: "pending" as const }));
+    const srv = await startTestServer(
+      () => ({ action: "allow" }),
+      {},
+      {
+        apiKeyStore: {
+          provisionFromCheckout: vi.fn(),
+          renewSubscriptionQuota: vi.fn(),
+          revokeBySubscription: vi.fn(),
+          revokeByPaymentIntent: vi.fn(),
+          consumeKeyCall: vi.fn(),
+          revealCheckoutKeyOnce: revealSpy,
+        },
+        rateLimits: {
+          mcpDiscoveryPerMinute: 2,
+          checkoutSuccessPerMinute: 1,
+          publicPagesPerMinute: 2,
+          windowMs: 60_000,
+        },
+      }
+    );
+    closers.push(srv.close);
+
+    // POST /mcp tools/list throttled after 2 requests
+    for (let i = 0; i < 2; i += 1) {
+      const okList = await fetch(`${srv.baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: "tools/list", params: {} }),
+      });
+      expect(okList.status).toBe(200);
+    }
+    const throttledList = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    expect(throttledList.status).toBe(429);
+    expect(throttledList.headers.get("cache-control")).toBe("no-store");
+    expect(Number(throttledList.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // Paid tools/call on the same IP is NOT blocked by the unauthenticated discovery bucket
+    const toolCall = await fetch(`${srv.baseUrl}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "cbam_scope_check", arguments: { cnCode: "25231000" } },
+      }),
+    });
+    expect(toolCall.status).toBe(200);
+
+    // GET /uk-cbam-2027 throttled after 2 requests
+    expect((await fetch(`${srv.baseUrl}/uk-cbam-2027`)).status).toBe(200);
+    expect((await fetch(`${srv.baseUrl}/uk-cbam-2027`)).status).toBe(200);
+    const throttledCbam = await fetch(`${srv.baseUrl}/uk-cbam-2027`);
+    expect(throttledCbam.status).toBe(429);
+    expect(Number(throttledCbam.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // GET /checkout/success throttled after 1 request before hitting apiKeyStore
+    expect(
+      (await fetch(`${srv.baseUrl}/checkout/success?session_id=cs_test_1234567890`)).status
+    ).toBe(200);
+    const throttledCheckout = await fetch(
+      `${srv.baseUrl}/checkout/success?session_id=cs_test_1234567890`
+    );
+    expect(throttledCheckout.status).toBe(429);
+    expect(revealSpy).toHaveBeenCalledTimes(1);
   });
 });

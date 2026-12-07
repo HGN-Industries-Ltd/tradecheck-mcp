@@ -36,6 +36,9 @@ describe("renderLlmsTxt", () => {
       expect(rendered).toContain("https://buy.stripe.com/paidmcp_tier");
       expect(rendered).toContain("`tariff_lookup` ($0.03 USD/call | pack: `tariff`)");
       expect(rendered).toContain("`gpdo_class_a_rear_extension` ($0.03 USD/call | pack: `planning`)");
+      expect(rendered).toContain("## Dataset Coverage");
+      expect(rendered).toContain("Preview (sample dataset)");
+      expect(rendered).not.toContain("85% rev share");
       expect(rendered).not.toContain("validate_openapi_31");
       expect(rendered).not.toContain("sanctions_screen_entity");
       expect(rendered).not.toContain("sk_live_SUPER_SECRET_NEVER_EXPOSE");
@@ -75,6 +78,32 @@ describe("renderLlmsTxt", () => {
       expect(second).toBe(first);
       expect(third).toBe(first);
       expect(listToolsSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("renders dynamic FREE_TRIAL_DAILY_LIMIT on /try endpoint description and omits free-calls copy when limit is 0", () => {
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const cfg3 = loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        ACTIVE_PACKS: "cbam",
+        FREE_TRIAL_DAILY_LIMIT: "3",
+      });
+      const rendered3 = renderLlmsTxt(cfg3, composeRegistry(cfg3.ACTIVE_PACKS, store), store.getMetadata());
+      expect(rendered3).toContain("3 free calls/day");
+      expect(rendered3).not.toContain("5 free calls/day");
+
+      const cfg0 = loadConfig({
+        NODE_ENV: "development",
+        HTTP_MAX_RETRIES: "0",
+        ACTIVE_PACKS: "cbam",
+        FREE_TRIAL_DAILY_LIMIT: "0",
+      });
+      const rendered0 = renderLlmsTxt(cfg0, composeRegistry(cfg0.ACTIVE_PACKS, store), store.getMetadata());
+      expect(rendered0).not.toContain("free calls/day");
     } finally {
       store.close();
     }

@@ -19,6 +19,7 @@ export interface ConsumeTrialInput {
   readonly priceUsd: number;
   readonly dailyIpLimit: number;
   readonly globalDailyCap: number;
+  readonly precheck?: () => void;
 }
 
 export type ConsumeTrialResult =
@@ -123,6 +124,7 @@ export class InMemoryFreeTrialStore implements FreeTrialStore {
         reason: `Daily free trial limit (${input.dailyIpLimit} calls/day) reached. Upgrade instantly with a $10 Credit Pack (250 calls) or $29/mo Pro key (1,500 calls/mo).`,
       };
     }
+    input.precheck?.();
 
     if (this.ipCounts.size >= MAX_IN_MEMORY_TRIAL_BUCKETS) {
       this.ipCounts.clear();
@@ -189,6 +191,7 @@ export class FirestoreFreeTrialStore implements FreeTrialStore {
           reason: `Daily free trial limit (${input.dailyIpLimit} calls/day) reached. Upgrade instantly with a $10 Credit Pack (250 calls) or $29/mo Pro key (1,500 calls/mo).`,
         } as const;
       }
+      input.precheck?.();
 
       const nowIso = new Date(nowMs).toISOString();
       const nextIpUsed = ipUsed + 1;

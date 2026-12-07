@@ -64,3 +64,39 @@ jobs:
 
       - name: Run Pytest suite
         run: pytest supervisor/tests
+
+  docker-builds:
+    name: Docker Container Builds (Plane 1 & Plane 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Plane 1 container from clean checkout
+        run: docker build -f Dockerfile -t tradecheck-plane1:ci .
+
+      - name: Smoke-test Plane 1 /health and /ready with mounted fixture snapshot
+        run: |
+          docker run -d --rm --name plane1-smoke -p 18080:8080 \
+            -v "${{ github.workspace }}/data:/app/data:ro" \
+            -e NODE_ENV=development \
+            -e SNAPSHOT_SQLITE_PATH=/app/data/paidmcp_test_fixture.sqlite \
+            -e SNAPSHOT_MANIFEST_PATH=/app/data/paidmcp_test_fixture.manifest.json \
+            tradecheck-plane1:ci
+          trap 'docker stop plane1-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/health >/dev/null && curl -fsS http://127.0.0.1:18080/ready >/dev/null; then
+              curl -fsS http://127.0.0.1:18080/health
+              curl -fsS http://127.0.0.1:18080/ready
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs plane1-smoke
+          exit 1
+
+      - name: Build Plane 2 supervisor container from clean checkout
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f supervisor/Dockerfile -t tradecheck-plane2:ci .

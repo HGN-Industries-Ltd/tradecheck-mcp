@@ -74,6 +74,7 @@ export interface ConsumeKeyCallInput {
   readonly rawKey: string;
   readonly toolName: string;
   readonly costCalls: number;
+  readonly precheck?: () => void;
 }
 
 export type ConsumeKeyCallResult =
@@ -297,6 +298,7 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
     if (record.callsRemaining < input.costCalls) {
       return { ok: false, reason: "Insufficient API key call balance." };
     }
+    input.precheck?.();
 
     const nowIso = new Date(this.nowFn()).toISOString();
     record.callsRemaining -= input.costCalls;
@@ -560,6 +562,7 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
       if (data.callsRemaining < input.costCalls) {
         return { ok: false, reason: "Insufficient API key call balance." } as const;
       }
+      input.precheck?.();
 
       const nowIso = new Date(this.nowFn()).toISOString();
       const nextRemaining = data.callsRemaining - input.costCalls;

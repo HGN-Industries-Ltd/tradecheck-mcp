@@ -47,14 +47,18 @@ function formatDefaultToolTitle(name: string): string {
     .join(" ");
 }
 
+export type ToolCoverageTier = "production" | "preview_sample";
+
 export interface ToolDefinition<TInput, TOutput> {
   readonly name: string;
   readonly title?: string;
   readonly description: string;
   readonly priceUsd: number;
   readonly packId?: PackId;
+  readonly coverageTier?: ToolCoverageTier;
   readonly annotations?: ToolAnnotations;
   readonly inputSchema: ZodType<TInput>;
+  readonly precheck?: (input: TInput) => void;
   execute(input: TInput): Promise<TOutput> | TOutput;
 }
 
@@ -64,6 +68,7 @@ export interface ToolDescriptor {
   readonly description: string;
   readonly priceUsd: number;
   readonly packId: PackId | "custom";
+  readonly coverageTier: ToolCoverageTier;
   readonly annotations: ToolAnnotations;
   readonly inputSchema: ZodType<unknown>;
 }
@@ -147,6 +152,7 @@ export class DeterministicToolRegistry {
           description: tool.description,
           priceUsd: tool.priceUsd,
           packId: tool.packId ?? "custom",
+          coverageTier: tool.coverageTier ?? "production",
           annotations: tool.annotations ?? { title, ...DEFAULT_ANNOTATIONS },
           inputSchema: tool.inputSchema,
         };

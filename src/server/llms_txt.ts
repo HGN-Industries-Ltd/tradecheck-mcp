@@ -35,7 +35,7 @@ export function renderLlmsTxt(
   registry: DeterministicToolRegistry,
   snapshot: SnapshotManifest
 ): string {
-  const cacheKey = `${snapshot.schemaVersion}|${snapshot.builtAtUtc}|${snapshot.sqliteSha256}|${registry.listNames().length}`;
+  const cacheKey = `${snapshot.schemaVersion}|${snapshot.builtAtUtc}|${snapshot.sqliteSha256}|${registry.listNames().length}|${config.FREE_TRIAL_DAILY_LIMIT}`;
   let byRegistry = llmsTxtRenderCache.get(config);
   const existing = byRegistry?.get(registry);
   if (existing && existing.cacheKey === cacheKey) {
@@ -43,6 +43,11 @@ export function renderLlmsTxt(
   }
 
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  const tryTrialSuffix =
+    config.FREE_TRIAL_DAILY_LIMIT > 0
+      ? `, ${config.FREE_TRIAL_DAILY_LIMIT} free calls/day`
+      : "";
+  const rc = snapshot.rowCounts ?? {};
   const lines: string[] = [
     "# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server",
     "",
@@ -56,12 +61,17 @@ export function renderLlmsTxt(
     `- **Snapshot Built (UTC):** ${snapshot.builtAtUtc}`,
     `- **Snapshot SHA-256:** ${snapshot.sqliteSha256}`,
     "",
+    "## Dataset Coverage",
+    `- **Production Datasets (Live Full Coverage):** UK CBAM 2027 HMRC CN Rules (${rc["cbam_cn_rules"] ?? 0} rows), UK FCDO & US OFAC Sanctions (${rc["sanctions_entries"] ?? 0} entries / ${rc["sanctions_aliases"] ?? 0} aliases), AML Country & Corridor Risk (${rc["aml_country_risk"] ?? 0} countries), Dual-Use Export Control (${rc["export_control_entries"] ?? 0} entries / ${rc["export_control_cn_correlations"] ?? 0} CN correlations), OpenAPI 3.1 & NHS FHIR UK Core (${rc["validation_rule_packs"] ?? 0} rule packs), England GPDO Statutory Rules (${rc["gpdo_statutory_rules"] ?? 0} classes).`,
+    `- **Preview (sample dataset):** UK/US Tariff & Landed Cost benchmarks (${rc["uk_tariff_commodities"] ?? 0} UK commodities, ${rc["us_hts_commodities"] ?? 0} US HTS codes, ${rc["us_trade_remedies"] ?? 0} Section 301/232 remedies) and Companies House local entity rows (${rc["uk_companies"] ?? 0} UK companies for \`uk_entity_compliance_check\`, paired with full live sanctions screening). Unlisted lookup keys return deterministic \`SnapshotMissError\` without billing paid credits or free-trial quota.`,
+    "",
     "## Endpoints",
     `- \`GET ${baseUrl}/\` — Human-readable service overview, tool catalog & MCP client quickstart`,
-    `- \`GET ${baseUrl}/try\` — Interactive browser sandbox (zero-JS live compliance checks, 5 free calls/day)`,
+    `- \`GET ${baseUrl}/try\` — Interactive browser sandbox (zero-JS live compliance checks${tryTrialSuffix})`,
     `- \`GET ${baseUrl}/uk-cbam-2027\` — UK CBAM 2027 statutory CN code scope & embedded emissions checker (570 HMRC Force-of-Law codes)`,
     `- \`GET ${baseUrl}/privacy\` — Privacy Policy & zero-PII data handling notice (HGN Industries Ltd)`,
     `- \`GET ${baseUrl}/health\` — Unauthenticated liveness & snapshot checksum metadata`,
+    `- \`GET ${baseUrl}/ready\` — Unauthenticated readiness check (returns 503 while draining)`,
     `- \`GET ${baseUrl}/llms.txt\` — Machine-readable discovery manifest (Stripe Directory & agent hosts)`,
     `- \`POST ${baseUrl}/mcp\` — Streamable HTTP MCP transport (\`initialize\`, \`ping\`, \`tools/list\` are free; \`tools/call\` is payment-gated via HTTP 402)`,
     "",
@@ -106,7 +116,7 @@ export function renderLlmsTxt(
   }
   if (config.MCP_MARKETPLACE_API_KEY) {
     rails.push(
-      `- **MCP Marketplace License Key:** Send \`x-mcp-license-key\` header ($29/mo subscription tier for 1,500 calls/mo, 85% rev share).`
+      `- **MCP Marketplace License Key:** Send \`x-mcp-license-key\` header ($29/mo subscription tier for 1,500 calls/mo).`
     );
   }
   if (rails.length === 0) {
@@ -122,6 +132,9 @@ export function renderLlmsTxt(
     lines.push(
       `### \`${tool.name}\` ($${tool.priceUsd.toFixed(2)} USD/call | pack: \`${tool.packId}\`)`,
       `- **Description:** ${tool.description}`,
+      ...(tool.coverageTier === "preview_sample"
+        ? [`- **Coverage:** Preview (sample dataset)`]
+        : []),
       `- **Required Inputs:** \`${reqSummary}\``,
       ""
     );
