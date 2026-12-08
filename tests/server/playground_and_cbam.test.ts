@@ -175,6 +175,9 @@ describe("Playground, UK CBAM 2027, and SEO renderers", () => {
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/try</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/llms.txt</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/privacy</loc>");
+      expect(sitemap).toContain("<loc>https://mcp.hgn.industries/terms</loc>");
+      expect(sitemap).toContain("<loc>https://mcp.hgn.industries/refunds</loc>");
+      expect(sitemap).toContain("<loc>https://mcp.hgn.industries/support</loc>");
     } finally {
       store.close();
     }

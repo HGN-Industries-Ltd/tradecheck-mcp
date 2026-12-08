@@ -454,7 +454,7 @@ export function renderPlaygroundPage(options: {
 
     <footer>
       <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; HGN Industries Ltd</span>
-      <span><a href="/">Home</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a></span>
+      <span><a href="/">Home</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a></span>
     </footer>
   </div>
 </body>

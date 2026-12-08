@@ -190,7 +190,7 @@ export function renderCbamPage(options: {
 
     <footer>
       <span>UK CBAM 2027 Reference &middot; Built ${escapeHtml(snapshot.builtAtUtc)} &middot; HGN Industries Ltd</span>
-      <span><a href="/">Home</a> &middot; <a href="/try">Live Sandbox</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a></span>
+      <span><a href="/">Home</a> &middot; <a href="/try">Live Sandbox</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a></span>
     </footer>
   </div>
 </body>

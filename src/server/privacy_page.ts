@@ -178,7 +178,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
 
     <footer>
       <span>TradeCheck MCP &middot; HGN Industries Ltd</span>
-      <span><a href="/">Overview</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
+      <span><a href="/">Overview</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
     </footer>
   </div>
 </body>

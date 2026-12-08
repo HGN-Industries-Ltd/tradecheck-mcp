@@ -26,6 +26,12 @@ import {
 } from "./playground_page.js";
 import { PRIVACY_PAGE_CSP, renderPrivacyPage } from "./privacy_page.js";
 import {
+  LEGAL_PAGE_CSP,
+  renderRefundsPage,
+  renderSupportPage,
+  renderTermsPage,
+} from "./legal_pages.js";
+import {
   InMemoryIpRateLimiter,
   type IpRateLimiter,
   type UnauthenticatedRateLimitConfig,
@@ -459,6 +465,29 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       }
       applySecurityHeaders(res, { contentSecurityPolicy: PRIVACY_PAGE_CSP });
       const html = renderPrivacyPage();
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/terms" || pathname === "/refunds" || pathname === "/support") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
+      applySecurityHeaders(res, { contentSecurityPolicy: LEGAL_PAGE_CSP });
+      const html =
+        pathname === "/terms"
+          ? renderTermsPage()
+          : pathname === "/refunds"
+            ? renderRefundsPage()
+            : renderSupportPage();
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=300");

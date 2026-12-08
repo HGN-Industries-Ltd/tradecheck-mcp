@@ -715,6 +715,52 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(postRes.headers.get("allow")).toBe("GET, HEAD");
   });
 
+  it.each([
+    {
+      path: "/terms",
+      markers: ["Terms of Service", "United Kingdom", "SnapshotMissError", "Pro Monthly", "Credit Pack", "England and Wales"],
+    },
+    {
+      path: "/refunds",
+      markers: ["Refund", "14 days", "Credit Pack", "Pro Monthly"],
+    },
+    {
+      path: "/support",
+      markers: ["Support", "/health", "/try", "https://github.com/HGN-ind/tradecheck-mcp"],
+    },
+  ])("serves GET and HEAD $path with hash-pinned CSP and rejects POST $path", async ({ path, markers }) => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    const res = await fetch(`${srv.baseUrl}${path}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("style-src 'sha256-");
+    expect(csp).not.toContain("unsafe-inline");
+    const html = await res.text();
+    expect(html).not.toContain("<script");
+    expect(html).toContain("HGN Industries Ltd");
+    expect(html).toContain("ops@hgn.industries");
+    for (const marker of markers) {
+      expect(html).toContain(marker);
+    }
+
+    const headRes = await fetch(`${srv.baseUrl}${path}`, { method: "HEAD" });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await headRes.text()).toBe("");
+
+    const postRes = await fetch(`${srv.baseUrl}${path}`, { method: "POST" });
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get("allow")).toBe("GET, HEAD");
+    expect(postRes.headers.get("cache-control")).toBe("no-store");
+  });
+
   it("handles POST /webhooks/stripe and GET/HEAD /checkout/success with strict methods, validation, CSP, no-store, and one-time key reveal", async () => {
     // Unconfigured webhook & checkout routes return 503
     const unconfigured = await startTestServer();

@@ -32,6 +32,9 @@ export function renderSitemapXml(config: AppConfig, snapshot: SnapshotManifest):
     { path: "/try", priority: "0.8" },
     { path: "/llms.txt", priority: "0.7" },
     { path: "/privacy", priority: "0.5" },
+    { path: "/terms", priority: "0.4" },
+    { path: "/refunds", priority: "0.4" },
+    { path: "/support", priority: "0.4" },
   ];
 
   const items = urls
