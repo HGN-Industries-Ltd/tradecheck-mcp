@@ -143,6 +143,7 @@ describe("renderLandingPage", () => {
       STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack_10",
       STRIPE_TEMPO_DEPOSIT_ADDRESS: "0x4444444444444444444444444444444444444444",
       STRIPE_WEBHOOK_SECRET: "whsec_NEVER_LEAK_WEBHOOK",
+      STRIPE_PRO_PRICE_ID: "price_live_pro_29",
       API_KEY_STORE_MODE: "firestore",
       FREE_TRIAL_DAILY_LIMIT: "5",
       SMTP_HOST: "smtp.example.com",

@@ -96,6 +96,8 @@ const EnvSchema = z
     STRIPE_WEBHOOK_SECRET: optionalTrimmedString,
     STRIPE_PRO_PRICE_ID: optionalTrimmedString,
     STRIPE_CREDIT_PACK_PRICE_ID: optionalTrimmedString,
+    STRIPE_PRO_PAYMENT_LINK_ID: optionalTrimmedString,
+    STRIPE_CREDIT_PACK_PAYMENT_LINK_ID: optionalTrimmedString,
     STRIPE_TEMPO_DEPOSIT_ADDRESS: z.preprocess(
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
       z
@@ -212,6 +214,21 @@ const EnvSchema = z
           path: ["API_KEY_STORE_MODE"],
           message:
             "Production mode forbids API_KEY_STORE_MODE='memory'; use 'firestore' or 'disabled'.",
+        });
+      }
+
+      if (
+        data.STRIPE_WEBHOOK_SECRET &&
+        !data.STRIPE_PRO_PRICE_ID &&
+        !data.STRIPE_CREDIT_PACK_PRICE_ID &&
+        !data.STRIPE_PRO_PAYMENT_LINK_ID &&
+        !data.STRIPE_CREDIT_PACK_PAYMENT_LINK_ID
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["STRIPE_PRO_PRICE_ID"],
+          message:
+            "Production STRIPE_WEBHOOK_SECRET requires at least one TradeCheck allowlist var (STRIPE_PRO_PRICE_ID, STRIPE_CREDIT_PACK_PRICE_ID, STRIPE_PRO_PAYMENT_LINK_ID, or STRIPE_CREDIT_PACK_PAYMENT_LINK_ID).",
         });
       }
 

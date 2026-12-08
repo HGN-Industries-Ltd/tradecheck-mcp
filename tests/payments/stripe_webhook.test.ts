@@ -84,6 +84,7 @@ describe("handleStripeWebhook", () => {
           object: "checkout.session",
           mode: "subscription",
           payment_status: "paid",
+          payment_link: "plink_test_pro",
           amount_total: 2900,
           customer: "cus_pro_1",
           subscription: "sub_pro_1",
@@ -97,6 +98,8 @@ describe("handleStripeWebhook", () => {
       apiKeyStore: store,
       emailSender,
       publicBaseUrl: "https://api.paidmcp.dev/",
+      proPaymentLinkId: "plink_test_pro",
+      creditPackPaymentLinkId: "plink_test_pack",
     });
     expect(proRes).toEqual({ ok: true, action: "provisioned", emailSent: true });
     expect(sendApiKeyEmail).toHaveBeenCalledTimes(1);
@@ -112,6 +115,8 @@ describe("handleStripeWebhook", () => {
       apiKeyStore: store,
       emailSender,
       publicBaseUrl: "https://api.paidmcp.dev",
+      proPaymentLinkId: "plink_test_pro",
+      creditPackPaymentLinkId: "plink_test_pack",
     });
     expect(dupRes).toEqual({ ok: true, action: "duplicate" });
     expect(sendApiKeyEmail).toHaveBeenCalledTimes(1);
@@ -127,6 +132,7 @@ describe("handleStripeWebhook", () => {
           object: "checkout.session",
           mode: "payment",
           payment_status: "paid",
+          payment_link: "plink_test_pack",
           amount_total: 1000,
           payment_intent: "pi_pack_1",
           customer_email: "pack@example.com",
@@ -139,6 +145,8 @@ describe("handleStripeWebhook", () => {
       apiKeyStore: store,
       emailSender,
       publicBaseUrl: "https://api.paidmcp.dev",
+      proPaymentLinkId: "plink_test_pro",
+      creditPackPaymentLinkId: "plink_test_pack",
     });
     expect(packRes).toEqual({ ok: true, action: "provisioned", emailSent: true });
     expect(sendApiKeyEmail.mock.calls[1]?.[0]?.tier).toBe("credit_pack");
@@ -202,6 +210,7 @@ describe("handleStripeWebhook", () => {
             object: "checkout.session",
             mode: "subscription",
             payment_status: "paid",
+            payment_link: "plink_test_pro",
             amount_total: 2900,
             customer_details: { email: "buyer@example.com" },
             metadata: {},
@@ -213,6 +222,7 @@ describe("handleStripeWebhook", () => {
         apiKeyStore: store,
         emailSender: failingSender,
         publicBaseUrl: "https://api.paidmcp.dev",
+        proPaymentLinkId: "plink_test_pro",
       });
 
       expect(res).toEqual({ ok: true, action: "provisioned", emailSent: false });
@@ -390,5 +400,206 @@ describe("handleStripeWebhook", () => {
         publicBaseUrl: "https://api.paidmcp.dev",
       })
     ).toEqual({ ok: true, action: "ignored_event" });
+  });
+
+  it("ignores foreign BidGrade and untagged checkouts while verifying line-item price IDs strictly and failing fast on lookup errors", async () => {
+    const store = new InMemoryApiKeyStore();
+    const sendApiKeyEmail = vi.fn<WelcomeEmailSender["sendApiKeyEmail"]>(async () => undefined);
+    const emailSender: WelcomeEmailSender = { sendApiKeyEmail };
+    const provisionSpy = vi.spyOn(store, "provisionFromCheckout");
+    const fetchLineItemPriceIds = vi.fn<
+      (sessionId: string) => Promise<readonly string[]>
+    >();
+
+    const baseDeps = {
+      webhookSecret: WEBHOOK_SECRET,
+      apiKeyStore: store,
+      emailSender,
+      publicBaseUrl: "https://mcp.hgn.industries",
+      proPriceId: "price_1UhvrM209Bk5gWYXaeLbIP8y",
+      creditPackPriceId: "price_1UhxBU209Bk5gWYXq3opHURe",
+      proPaymentLinkId: "plink_1Uhvri209Bk5gWYX645fNFqH",
+      creditPackPaymentLinkId: "plink_1UhxCA209Bk5gWYXAUaN1rrC",
+      fetchCheckoutLineItemPriceIds: fetchLineItemPriceIds,
+    };
+
+    // (a) BidGrade subscription checkout via foreign payment link short-circuits without fetching line items
+    const bidgradeEvent = signStripeEvent({
+      id: "evt_bidgrade_foreign_plink",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_bidgrade_001",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          payment_link: "plink_1Ui0Vv209Bk5gWYXCSxUacqn",
+          amount_total: 9900,
+          customer: "cus_bidgrade_1",
+          subscription: "sub_bidgrade_1",
+          customer_details: { email: "paving@contractor.com" },
+          metadata: {},
+        },
+      },
+    });
+    expect(await handleStripeWebhook(bidgradeEvent.rawBody, bidgradeEvent.signature, baseDeps)).toEqual({
+      ok: true,
+      action: "ignored_event",
+    });
+    expect(fetchLineItemPriceIds).not.toHaveBeenCalled();
+    expect(provisionSpy).not.toHaveBeenCalled();
+    expect(sendApiKeyEmail).not.toHaveBeenCalled();
+
+    // (b) Untagged checkout with no payment link and no line items is ignored (no mode/amount fallback)
+    const untaggedEvent = signStripeEvent({
+      id: "evt_untagged_1",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_untagged_001",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          amount_total: 9900,
+          customer_details: { email: "other@example.com" },
+          metadata: {},
+        },
+      },
+    });
+    expect(
+      await handleStripeWebhook(untaggedEvent.rawBody, untaggedEvent.signature, {
+        webhookSecret: WEBHOOK_SECRET,
+        apiKeyStore: store,
+        emailSender,
+        publicBaseUrl: "https://mcp.hgn.industries",
+      })
+    ).toEqual({ ok: true, action: "ignored_event" });
+    expect(provisionSpy).not.toHaveBeenCalled();
+    expect(sendApiKeyEmail).not.toHaveBeenCalled();
+
+    // (c) Dynamic Checkout Session line-item price verification: Pro, Credit Pack, and foreign BidGrade price
+    fetchLineItemPriceIds.mockResolvedValueOnce(["price_1UhvrM209Bk5gWYXaeLbIP8y"]);
+    const dynamicPro = signStripeEvent({
+      id: "evt_dyn_pro",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_dyn_pro_001",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          amount_total: 2900,
+          customer: "cus_mcp_pro",
+          subscription: "sub_mcp_pro",
+          customer_details: { email: "mcp-pro@example.com" },
+          metadata: {},
+        },
+      },
+    });
+    expect(await handleStripeWebhook(dynamicPro.rawBody, dynamicPro.signature, baseDeps)).toEqual({
+      ok: true,
+      action: "provisioned",
+      emailSent: true,
+    });
+    expect(fetchLineItemPriceIds).toHaveBeenCalledWith("cs_live_dyn_pro_001");
+    expect(sendApiKeyEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tier: "pro_monthly", callsRemaining: PRO_MONTHLY_INCLUDED_CALLS })
+    );
+
+    fetchLineItemPriceIds.mockResolvedValueOnce(["price_1UhxBU209Bk5gWYXq3opHURe"]);
+    const dynamicPack = signStripeEvent({
+      id: "evt_dyn_pack",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_dyn_pack_001",
+          object: "checkout.session",
+          mode: "payment",
+          payment_status: "paid",
+          amount_total: 1000,
+          payment_intent: "pi_mcp_pack",
+          customer_details: { email: "mcp-pack@example.com" },
+          metadata: {},
+        },
+      },
+    });
+    expect(await handleStripeWebhook(dynamicPack.rawBody, dynamicPack.signature, baseDeps)).toEqual({
+      ok: true,
+      action: "provisioned",
+      emailSent: true,
+    });
+    expect(sendApiKeyEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tier: "credit_pack", callsRemaining: CREDIT_PACK_INCLUDED_CALLS })
+    );
+
+    fetchLineItemPriceIds.mockResolvedValueOnce(["price_1Ui0VX209Bk5gWYXQPnC7WcL"]);
+    const dynamicForeign = signStripeEvent({
+      id: "evt_dyn_foreign",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_dyn_foreign_001",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          amount_total: 9900,
+          customer_details: { email: "foreign-sub@example.com" },
+          metadata: {},
+        },
+      },
+    });
+    expect(await handleStripeWebhook(dynamicForeign.rawBody, dynamicForeign.signature, baseDeps)).toEqual({
+      ok: true,
+      action: "ignored_event",
+    });
+
+    // (d) Foreign metadata.product / metadata.app is rejected even when metadata.tier is set
+    for (const badMeta of [{ product: "bidgrade", tier: "pro_monthly" }, { app: "bidgrade", tier: "pro_monthly" }]) {
+      const foreignMeta = signStripeEvent({
+        id: `evt_meta_${badMeta.product ?? badMeta.app}`,
+        object: "event",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: `cs_live_meta_${badMeta.product ?? badMeta.app}`,
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "paid",
+            amount_total: 2900,
+            metadata: badMeta,
+          },
+        },
+      });
+      expect(await handleStripeWebhook(foreignMeta.rawBody, foreignMeta.signature, baseDeps)).toEqual({
+        ok: true,
+        action: "ignored_event",
+      });
+    }
+
+    // (e) Fail-fast when dynamic line-item lookup throws
+    fetchLineItemPriceIds.mockRejectedValueOnce(new Error("Stripe API 500"));
+    const lookupError = signStripeEvent({
+      id: "evt_dyn_err",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_dyn_err_001",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          amount_total: 2900,
+          metadata: {},
+        },
+      },
+    });
+    await expect(
+      handleStripeWebhook(lookupError.rawBody, lookupError.signature, baseDeps)
+    ).rejects.toThrow("Stripe API 500");
   });
 });

@@ -9,6 +9,7 @@ import type { ApiKeyStore } from "../payments/api_key_store.js";
 import type { WelcomeEmailSender } from "../payments/key_email_sender.js";
 import type { FreeTrialStore } from "../payments/free_trial_store.js";
 import { extractClientIp } from "../payments/free_trial_store.js";
+import { createZeroRetryStripeClient } from "../payments/stripe_mpp_verifier.js";
 import { handleStripeWebhook } from "../payments/stripe_webhook.js";
 import { SnapshotMissError, type ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
@@ -340,6 +341,23 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       { Connection: "close" }
     );
   }
+
+  const webhookStripeClient = config.STRIPE_SECRET_KEY
+    ? createZeroRetryStripeClient(config.STRIPE_SECRET_KEY)
+    : undefined;
+  const fetchCheckoutLineItemPriceIds = webhookStripeClient
+    ? async (sessionId: string): Promise<readonly string[]> => {
+        const lineItems = await webhookStripeClient.checkout.sessions.listLineItems(sessionId, {
+          limit: 10,
+        });
+        return lineItems.data
+          .map((item) => {
+            const price = item.price;
+            return typeof price === "string" ? price : price?.id ?? "";
+          })
+          .filter((id) => id.length > 0);
+      }
+    : undefined;
 
   getCachedMcpTools(registry);
 
@@ -674,6 +692,13 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         ...(config.STRIPE_CREDIT_PACK_PRICE_ID
           ? { creditPackPriceId: config.STRIPE_CREDIT_PACK_PRICE_ID }
           : {}),
+        ...(config.STRIPE_PRO_PAYMENT_LINK_ID
+          ? { proPaymentLinkId: config.STRIPE_PRO_PAYMENT_LINK_ID }
+          : {}),
+        ...(config.STRIPE_CREDIT_PACK_PAYMENT_LINK_ID
+          ? { creditPackPaymentLinkId: config.STRIPE_CREDIT_PACK_PAYMENT_LINK_ID }
+          : {}),
+        ...(fetchCheckoutLineItemPriceIds ? { fetchCheckoutLineItemPriceIds } : {}),
       });
       if (!webhookResult.ok) {
         sendJson(res, 400, { error: webhookResult.error });

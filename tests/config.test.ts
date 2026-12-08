@@ -210,12 +210,33 @@ describe("loadConfig", () => {
       })
     ).toThrow(/STRIPE_CREDIT_PACK_URL.*https/i);
 
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        HTTP_MAX_RETRIES: "0",
+        PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+        API_KEY_STORE_MODE: "firestore",
+        STRIPE_WEBHOOK_SECRET: "whsec_live_example",
+      })
+    ).toThrow(/STRIPE_PRO_PRICE_ID|STRIPE_PRO_PAYMENT_LINK_ID/);
+
+    const bearerWithPriceOnly = loadConfig({
+      NODE_ENV: "production",
+      HTTP_MAX_RETRIES: "0",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      API_KEY_STORE_MODE: "firestore",
+      STRIPE_WEBHOOK_SECRET: "whsec_live_example",
+      STRIPE_PRO_PRICE_ID: "price_1UhvrM209Bk5gWYXaeLbIP8y",
+    });
+    expect(bearerWithPriceOnly.STRIPE_PRO_PRICE_ID).toBe("price_1UhvrM209Bk5gWYXaeLbIP8y");
+
     const bearerAndTempo = loadConfig({
       NODE_ENV: "production",
       HTTP_MAX_RETRIES: "0",
       PUBLIC_BASE_URL: "https://mcp.hgn.industries",
       API_KEY_STORE_MODE: "firestore",
       STRIPE_WEBHOOK_SECRET: "whsec_live_example",
+      STRIPE_PRO_PAYMENT_LINK_ID: "plink_1Uhvri209Bk5gWYX645fNFqH",
       STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/credit_pack",
       STRIPE_SECRET_KEY: "rk_live_test",
       STRIPE_PROFILE_ID: "profile_123",
@@ -229,6 +250,7 @@ describe("loadConfig", () => {
       DEAD_LETTER_FROM_EMAIL: "ops@hgn.industries",
     });
     expect(bearerAndTempo.API_KEY_STORE_MODE).toBe("firestore");
+    expect(bearerAndTempo.STRIPE_PRO_PAYMENT_LINK_ID).toBe("plink_1Uhvri209Bk5gWYX645fNFqH");
     expect(bearerAndTempo.STRIPE_TEMPO_DEPOSIT_ADDRESS).toBe(
       "0x1111111111111111111111111111111111111111"
     );

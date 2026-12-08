@@ -735,6 +735,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       {
         API_KEY_STORE_MODE: "memory",
         STRIPE_WEBHOOK_SECRET: webhookSecret,
+        STRIPE_PRO_PAYMENT_LINK_ID: "plink_test_pro",
       },
       {
         apiKeyStore,
@@ -759,6 +760,39 @@ describe("PaidMCP Streamable HTTP server", () => {
     });
     expect(oversizedWebhook.status).toBe(413);
 
+    // Foreign BidGrade checkout via HTTP webhook returns 200 ignored_event without provisioning or emailing
+    const foreignPayload = JSON.stringify({
+      id: "evt_http_bidgrade_ignored",
+      object: "event",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_live_bidgrade_http_1",
+          object: "checkout.session",
+          mode: "subscription",
+          payment_status: "paid",
+          payment_link: "plink_1Ui0Vv209Bk5gWYXCSxUacqn",
+          amount_total: 9900,
+          customer: "cus_bg_http_1",
+          subscription: "sub_bg_http_1",
+          customer_details: { email: "paving@contractor.com" },
+          metadata: {},
+        },
+      },
+    });
+    const foreignSig = Stripe.webhooks.generateTestHeaderString({
+      payload: foreignPayload,
+      secret: webhookSecret,
+    });
+    const foreignRes = await fetch(`${srv.baseUrl}/webhooks/stripe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Stripe-Signature": foreignSig },
+      body: foreignPayload,
+    });
+    expect(foreignRes.status).toBe(200);
+    expect(await foreignRes.json()).toEqual({ received: true, action: "ignored_event" });
+    expect(sendApiKeyEmail).not.toHaveBeenCalled();
+
     // Pending checkout success page before webhook arrives
     const sessionId = "cs_test_httpflow_1234567890";
     const pendingRes = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
@@ -778,6 +812,7 @@ describe("PaidMCP Streamable HTTP server", () => {
           object: "checkout.session",
           mode: "subscription",
           payment_status: "paid",
+          payment_link: "plink_test_pro",
           amount_total: 2900,
           customer: "cus_http_1",
           subscription: "sub_http_1",

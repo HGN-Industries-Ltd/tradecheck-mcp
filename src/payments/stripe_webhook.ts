@@ -14,6 +14,9 @@ export interface StripeWebhookDeps {
   readonly publicBaseUrl: string;
   readonly proPriceId?: string;
   readonly creditPackPriceId?: string;
+  readonly proPaymentLinkId?: string;
+  readonly creditPackPaymentLinkId?: string;
+  readonly fetchCheckoutLineItemPriceIds?: (sessionId: string) => Promise<readonly string[]>;
 }
 
 export type StripeWebhookResult =
@@ -53,25 +56,101 @@ function extractInvoiceSubscriptionId(invoice: Stripe.Invoice): string | undefin
   return extractStripeId(legacySub);
 }
 
-function resolveCheckoutTierAndCalls(
-  session: Stripe.Checkout.Session,
-  deps: Pick<StripeWebhookDeps, "proPriceId" | "creditPackPriceId">
-): { readonly tier: ApiKeyTier; readonly callsToGrant: number } {
-  const metadata = session.metadata ?? {};
-  const metaTier = metadata["tier"]?.trim().toLowerCase();
-  const metaPriceId = metadata["price_id"]?.trim();
+const ALLOWED_CHECKOUT_APPS = new Set(["paidmcp", "tradecheck", "tradecheck_mcp"]);
 
-  let tier: ApiKeyTier;
-  if (metaTier === "pro_monthly" || metaTier === "credit_pack") {
-    tier = metaTier;
-  } else if (deps.proPriceId && metaPriceId === deps.proPriceId) {
-    tier = "pro_monthly";
-  } else if (deps.creditPackPriceId && metaPriceId === deps.creditPackPriceId) {
-    tier = "credit_pack";
-  } else if (session.mode === "subscription" || (session.amount_total ?? 0) >= 2000) {
-    tier = "pro_monthly";
-  } else {
-    tier = "credit_pack";
+function matchPriceIdToTier(
+  priceIds: readonly string[],
+  deps: Pick<StripeWebhookDeps, "proPriceId" | "creditPackPriceId">
+): ApiKeyTier | undefined {
+  for (const rawId of priceIds) {
+    const priceId = rawId.trim();
+    if (!priceId) {
+      continue;
+    }
+    if (deps.proPriceId && priceId === deps.proPriceId) {
+      return "pro_monthly";
+    }
+    if (deps.creditPackPriceId && priceId === deps.creditPackPriceId) {
+      return "credit_pack";
+    }
+  }
+  return undefined;
+}
+
+async function resolveCheckoutTierAndCalls(
+  session: Stripe.Checkout.Session,
+  deps: Pick<
+    StripeWebhookDeps,
+    | "proPriceId"
+    | "creditPackPriceId"
+    | "proPaymentLinkId"
+    | "creditPackPaymentLinkId"
+    | "fetchCheckoutLineItemPriceIds"
+  >
+): Promise<{ readonly tier: ApiKeyTier; readonly callsToGrant: number } | null> {
+  const metadata = session.metadata ?? {};
+  const metaApp = (metadata["app"] ?? metadata["product"] ?? "").trim().toLowerCase();
+  if (metaApp.length > 0 && !ALLOWED_CHECKOUT_APPS.has(metaApp)) {
+    return null;
+  }
+
+  const hasPaymentLinkAllowlist = Boolean(deps.proPaymentLinkId || deps.creditPackPaymentLinkId);
+  const hasPriceAllowlist = Boolean(deps.proPriceId || deps.creditPackPriceId);
+  const paymentLinkId = extractStripeId(session.payment_link);
+
+  let tier: ApiKeyTier | undefined;
+  if (paymentLinkId) {
+    if (deps.proPaymentLinkId && paymentLinkId === deps.proPaymentLinkId) {
+      tier = "pro_monthly";
+    } else if (deps.creditPackPaymentLinkId && paymentLinkId === deps.creditPackPaymentLinkId) {
+      tier = "credit_pack";
+    } else if (hasPaymentLinkAllowlist) {
+      return null;
+    }
+  }
+
+  if (!tier) {
+    const expandedPrices =
+      session.line_items?.data
+        ?.map((item) => extractStripeId(item.price))
+        .filter((id): id is string => Boolean(id)) ?? [];
+    if (expandedPrices.length > 0) {
+      tier = matchPriceIdToTier(expandedPrices, deps);
+      if (!tier && hasPriceAllowlist) {
+        return null;
+      }
+    }
+  }
+
+  if (!tier) {
+    const metaPriceId = metadata["price_id"]?.trim();
+    if (metaPriceId) {
+      tier = matchPriceIdToTier([metaPriceId], deps);
+      if (!tier && hasPriceAllowlist) {
+        return null;
+      }
+    }
+  }
+
+  if (!tier && hasPriceAllowlist && deps.fetchCheckoutLineItemPriceIds) {
+    const fetchedPriceIds = await deps.fetchCheckoutLineItemPriceIds(session.id);
+    tier = matchPriceIdToTier(fetchedPriceIds, deps);
+    if (!tier) {
+      return null;
+    }
+  }
+
+  if (!tier) {
+    const metaTier = metadata["tier"]?.trim().toLowerCase();
+    const allowMetaFallback =
+      !(hasPriceAllowlist || hasPaymentLinkAllowlist) || ALLOWED_CHECKOUT_APPS.has(metaApp);
+    if (allowMetaFallback && (metaTier === "pro_monthly" || metaTier === "credit_pack")) {
+      tier = metaTier;
+    }
+  }
+
+  if (!tier) {
+    return null;
   }
 
   let callsToGrant =
@@ -110,7 +189,11 @@ export async function handleStripeWebhook(
         return { ok: true, action: "ignored_unpaid" };
       }
 
-      const { tier, callsToGrant } = resolveCheckoutTierAndCalls(session, deps);
+      const resolved = await resolveCheckoutTierAndCalls(session, deps);
+      if (!resolved) {
+        return { ok: true, action: "ignored_event" };
+      }
+      const { tier, callsToGrant } = resolved;
       const customerId = extractStripeId(session.customer);
       const subscriptionId = extractStripeId(session.subscription);
       const paymentIntentId = extractStripeId(session.payment_intent);
