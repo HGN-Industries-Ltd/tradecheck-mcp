@@ -34,7 +34,7 @@ gcloud storage buckets update "gs://${PROJECT_ID}-paidmcp-ledger" --retention-pe
 Store each secret cleanly (never bake into Docker images or `llms.txt`). Only provision `GEMINI_API_KEY` if opting out of Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=false`):
 ```powershell
 foreach ($name in @(
-  "STRIPE_SECRET_KEY",
+  "PAIDMCP_STRIPE_SECRET_KEY",
   "MPP_SECRET_KEY",
   "MCP_MARKETPLACE_API_KEY",
   "RESEND_API_KEY",
@@ -43,7 +43,7 @@ foreach ($name in @(
   gcloud secrets create $name --replication-policy="automatic"
 }
 # Populate each value:
-# "sk_live_..." | gcloud secrets versions add STRIPE_SECRET_KEY --data-file=-
+# "rk_live_..." | gcloud secrets versions add PAIDMCP_STRIPE_SECRET_KEY --data-file=-
 ```
 
 ### 1.3 Provision Least-Privilege Service Accounts & Scoped IAM Bindings
@@ -64,7 +64,7 @@ gcloud storage buckets add-iam-policy-binding "gs://${PROJECT_ID}-paidmcp-ledger
   --member="serviceAccount:${PLANE1_SA}" --role="roles/storage.objectCreator"
 
 # Plane 1 per-secret bindings: payment rails ONLY (zero access to GITHUB_TOKEN or RESEND_API_KEY)
-foreach ($secret in @("STRIPE_SECRET_KEY", "MPP_SECRET_KEY", "MCP_MARKETPLACE_API_KEY")) {
+foreach ($secret in @("PAIDMCP_STRIPE_SECRET_KEY", "MPP_SECRET_KEY", "MCP_MARKETPLACE_API_KEY")) {
   gcloud secrets add-iam-policy-binding $secret `
     --member="serviceAccount:${PLANE1_SA}" --role="roles/secretmanager.secretAccessor"
 }
@@ -110,7 +110,7 @@ gcloud run deploy paidmcp-api `
   --cpu=1 `
   --memory=512Mi `
   --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=all,HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=${PUBLIC_DOMAIN},X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,MCP_MARKETPLACE_VERIFY_URL=https://api.mcpmarketplace.example/v1/verify,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
-  --set-secrets="STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
+  --set-secrets="STRIPE_SECRET_KEY=PAIDMCP_STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
 ```
 
 ### 2.3 Optional Per-Pack Subdomain Deployments (Same Container Image)
@@ -123,7 +123,7 @@ foreach ($pack in @("tariff", "validate", "sanctions", "planning")) {
     --service-account=$PLANE1_SA `
     --allow-unauthenticated `
     --set-env-vars="NODE_ENV=production,GCP_REGION=${REGION},ACTIVE_PACKS=${pack},HTTP_MAX_RETRIES=0,PUBLIC_BASE_URL=https://${pack}.paidmcp.dev,X402_NETWORK=base,X402_FACILITATOR_URL=https://x402.org/facilitator,X402_RECEIVER_ADDRESS=0xYOUR_BASE_WALLET,STRIPE_PROFILE_ID=prof_YOUR_ID,STRIPE_CHECKOUT_URL=https://buy.stripe.com/YOUR_LINK,MCP_MARKETPLACE_VERIFY_URL=https://api.mcpmarketplace.example/v1/verify,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GCS_LEDGER_BUCKET=${PROJECT_ID}-paidmcp-ledger" `
-    --set-secrets="STRIPE_SECRET_KEY=STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
+    --set-secrets="STRIPE_SECRET_KEY=PAIDMCP_STRIPE_SECRET_KEY:latest,MPP_SECRET_KEY=MPP_SECRET_KEY:latest,MCP_MARKETPLACE_API_KEY=MCP_MARKETPLACE_API_KEY:latest"
 }
 ```
 
