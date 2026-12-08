@@ -10,7 +10,8 @@
 ## 1. Live Production Topology (`europe-west2`)
 - **Edge Proxy:** Cloudflare Worker `paidmcp-edge-proxy` enforcing `x-edge-secret` origin verification (`15dae45`).
 - **Plane 1 (Cloud Run Service `paidmcp-api`):**
-  - Active revision prior to legal-pages deploy: `paidmcp-api-00020-8tj` (pending update for `/terms`, `/refunds`, `/support`).
+  - Active revision: `paidmcp-api-00022-xbr` (`plane1:ae3bf63`).
+  - Phase 4 browser QA: Verified live across all 7 HTML routes at desktop (`1280x800`) and mobile (`375x812`) with `0` console/network errors and `0px` horizontal overflow.
   - Serves 20 deterministic, zero-LLM MCP compliance tools across 7 packs (`tariff`, `validate`, `sanctions`, `planning`, `cbam`, `aml`, `export_control`).
   - Public routes: `/`, `/try`, `/uk-cbam-2027`, `/privacy`, `/terms`, `/refunds`, `/support`, `/llms.txt`, `/sitemap.xml`, `/robots.txt`, `/health`, `/ready`, `/mcp`.
   - Cross-instance replay protection backed by Firestore (`x402_replay_guard`, `stripe_spt_replay:*`).
@@ -38,6 +39,5 @@
 ---
 
 ## 4. Open Milestones
-1. Deploy `/terms`, `/refunds`, `/support` to `paidmcp-api` and pass live desktop (`1280x800`) + mobile (`375px`) browser QA (closes Phase 4).
-2. Execute live Stripe `$1` / real-money checkout-to-refund E2E drill and record Stripe event/refund IDs (closes Phase 5).
-3. Confirm unattended `2026-12-09 03:00 UTC` `paidmcp-supervisor` scheduled execution + `ops@hgn.industries` `SPF`/`DKIM`/`DMARC` readiness before reinstating outreach (Phase 6 canary exit).
+1. Execute live Stripe `$1` / real-money checkout-to-refund E2E drill and record Stripe event/refund IDs (closes Phase 5).
+2. Confirm unattended `2026-12-09 03:00 UTC` `paidmcp-supervisor` scheduled execution + `ops@hgn.industries` `SPF`/`DKIM`/`DMARC` readiness before reinstating outreach (Phase 6 canary exit).
