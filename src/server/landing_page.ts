@@ -242,6 +242,7 @@ code {
 pre {
   margin: 0;
   padding: 16px;
+  max-width: 100%;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -257,8 +258,11 @@ pre code {
 }
 .snippets {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+}
+.snippets > div {
+  min-width: 0;
 }
 .snippet-label {
   font-size: 0.8125rem;

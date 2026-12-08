@@ -45,6 +45,9 @@ describe("renderLandingPage", () => {
       expect(html).toContain('href="/terms"');
       expect(html).toContain('href="/refunds"');
       expect(html).toContain('href="/support"');
+      expect(html).toContain("grid-template-columns: minmax(0, 1fr);");
+      expect(html).toContain(".snippets > div");
+      expect(html).toContain("min-width: 0;");
       expect(html).toContain('<link rel="canonical" href="https://api.paidmcp.dev/">');
       expect(html).toContain('href="/try"');
       expect(html).toContain('href="/uk-cbam-2027"');
