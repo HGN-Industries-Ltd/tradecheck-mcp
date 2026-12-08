@@ -27,6 +27,7 @@ RUN pip install --no-cache-dir -e "/app/supervisor[dev,agent]"
 COPY tsconfig.json vitest.config.ts ./
 COPY src /app/src
 COPY tests /app/tests
+COPY infra /app/infra
 COPY public /app/public
 COPY config /app/config
 COPY docs /app/docs

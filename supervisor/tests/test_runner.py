@@ -1308,3 +1308,9 @@ def test_supervisor_dockerfile_installs_agent_extra() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     dockerfile_text = (repo_root / "supervisor" / "Dockerfile").read_text(encoding="utf-8")
     assert "[dev,agent]" in dockerfile_text
+
+
+def test_supervisor_dockerfile_copies_infra_for_worker_tests() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile_text = (repo_root / "supervisor" / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY infra /app/infra" in dockerfile_text

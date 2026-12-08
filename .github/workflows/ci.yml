@@ -100,3 +100,6 @@ jobs:
         env:
           DOCKER_BUILDKIT: "1"
         run: docker build -f supervisor/Dockerfile -t tradecheck-plane2:ci .
+
+      - name: Smoke-test Plane 2 verification gate inside container
+        run: docker run --rm tradecheck-plane2:ci sh -c "npm run typecheck && npm test && pytest supervisor/tests"
