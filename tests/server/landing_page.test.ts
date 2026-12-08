@@ -45,6 +45,11 @@ describe("renderLandingPage", () => {
       expect(html).toContain('href="/terms"');
       expect(html).toContain('href="/refunds"');
       expect(html).toContain('href="/support"');
+      expect(html).toContain('href="/status"');
+      expect(html).toContain("SC910709");
+      expect(html).toContain("top-nav");
+      expect(html).toContain("min-height: 44px;");
+      expect(html).toContain('id="pricing"');
       expect(html).toContain("grid-template-columns: minmax(0, 1fr);");
       expect(html).toContain(".snippets > div");
       expect(html).toContain("min-width: 0;");
@@ -189,6 +194,9 @@ describe("renderLandingPage", () => {
 
       expect(llms).toContain("GET https://api.paidmcp.dev/try");
       expect(llms).toContain("GET https://api.paidmcp.dev/uk-cbam-2027");
+      expect(llms).toContain("GET https://api.paidmcp.dev/status");
+      expect(llms).toContain("SC910709");
+      expect(llms).toContain("Scots law");
 
       const cursorMatch = html.match(
         /cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tradecheck&amp;config=([^"]+)/

@@ -25,6 +25,7 @@ import {
   renderPlaygroundPage,
 } from "./playground_page.js";
 import { PRIVACY_PAGE_CSP, renderPrivacyPage } from "./privacy_page.js";
+import { STATUS_PAGE_CSP, renderStatusPage } from "./status_page.js";
 import {
   LEGAL_PAGE_CSP,
   renderRefundsPage,
@@ -491,6 +492,24 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/status") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
+      applySecurityHeaders(res, { contentSecurityPolicy: STATUS_PAGE_CSP });
+      const html = renderStatusPage(config, registry, snapshotStore.getMetadata(), isReady());
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=60");
       res.end(method === "HEAD" ? undefined : html);
       return;
     }

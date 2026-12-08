@@ -701,6 +701,15 @@ describe("PaidMCP Streamable HTTP server", () => {
     const html = await res.text();
     expect(html).toContain("Privacy Policy");
     expect(html).toContain("HGN Industries Ltd");
+    expect(html).toContain("SC910709");
+    expect(html).toContain("Office 857, 18 Young Street");
+    expect(html).toContain("Art. 6(1)");
+    expect(html).toContain("6 years");
+    expect(html).toContain("ico.org.uk");
+    expect(html).toContain("IDTA");
+    expect(html).toContain("Data Processing Addendum");
+    expect(html).toContain("top-nav");
+    expect(html).toContain('href="/status"');
     expect(html).toContain("ops@hgn.industries");
     expect(html).toContain("zero-LLM");
     expect(html).not.toContain("<script");
@@ -715,18 +724,79 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(postRes.headers.get("allow")).toBe("GET, HEAD");
   });
 
+  it("serves GET and HEAD /status with hash-pinned CSP and rejects POST /status", async () => {
+    const srv = await startTestServer();
+    closers.push(srv.close);
+
+    const res = await fetch(`${srv.baseUrl}/status`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("style-src 'sha256-");
+    expect(csp).not.toContain("unsafe-inline");
+    const html = await res.text();
+    expect(html).toContain("Operational");
+    expect(html).toContain("SC910709");
+    expect(html).toContain('href="/health"');
+    expect(html).toContain('href="/ready"');
+    expect(html).not.toContain("<script");
+
+    const headRes = await fetch(`${srv.baseUrl}/status`, { method: "HEAD" });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await headRes.text()).toBe("");
+
+    const postRes = await fetch(`${srv.baseUrl}/status`, { method: "POST" });
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get("allow")).toBe("GET, HEAD");
+    expect(postRes.headers.get("cache-control")).toBe("no-store");
+  });
+
   it.each([
     {
       path: "/terms",
-      markers: ["Terms of Service", "United Kingdom", "SnapshotMissError", "Pro Monthly", "Credit Pack", "England and Wales"],
+      markers: [
+        "Terms of Service",
+        "United Kingdom",
+        "SC910709",
+        "Office 857, 18 Young Street",
+        "business-to-business",
+        "sole reliance",
+        "SnapshotMissError",
+        "Pro Monthly",
+        "Credit Pack",
+        "Unfair Contract Terms Act 1977",
+        "indemnify",
+        "Scots law",
+        "courts of Scotland",
+      ],
     },
     {
       path: "/refunds",
-      markers: ["Refund", "14 days", "Credit Pack", "Pro Monthly"],
+      markers: [
+        "Refund",
+        "SC910709",
+        "14 days",
+        "Credit Pack",
+        "Pro Monthly",
+        "Consumer Contracts",
+        "revokes",
+      ],
     },
     {
       path: "/support",
-      markers: ["Support", "/health", "/try", "https://github.com/HGN-ind/tradecheck-mcp"],
+      markers: [
+        "Support",
+        "SC910709",
+        "/status",
+        "/health",
+        "/try",
+        "https://github.com/HGN-ind/tradecheck-mcp",
+      ],
     },
   ])("serves GET and HEAD $path with hash-pinned CSP and rejects POST $path", async ({ path, markers }) => {
     const srv = await startTestServer();

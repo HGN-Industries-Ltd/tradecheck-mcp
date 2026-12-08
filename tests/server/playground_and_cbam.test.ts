@@ -59,6 +59,9 @@ describe("Playground, UK CBAM 2027, and SEO renderers", () => {
       expect(html).toContain("Bad input &lt;script&gt;alert(1)&lt;/script&gt;");
       expect(html).toContain("cursor://anysphere.cursor-deeplink/mcp/install?name=tradecheck");
       expect(html).toContain('form method="POST" action="/try"');
+      expect(html).toContain("top-nav");
+      expect(html).toContain('href="/status"');
+      expect(html).toContain("SC910709");
     } finally {
       store.close();
     }
@@ -137,6 +140,9 @@ describe("Playground, UK CBAM 2027, and SEO renderers", () => {
       expect(html).toContain("IRON_AND_STEEL");
       expect(html).toContain("ELECTRICITY");
       expect(html).toContain("50,000");
+      expect(html).toContain("top-nav");
+      expect(html).toContain('href="/status"');
+      expect(html).toContain("SC910709");
 
       const scopeParsed = parseCbamFormParams(new URLSearchParams({ cnCode: "25231000" }));
       expect(scopeParsed).toEqual({
@@ -173,6 +179,7 @@ describe("Playground, UK CBAM 2027, and SEO renderers", () => {
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/uk-cbam-2027</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/try</loc>");
+      expect(sitemap).toContain("<loc>https://mcp.hgn.industries/status</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/llms.txt</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/privacy</loc>");
       expect(sitemap).toContain("<loc>https://mcp.hgn.industries/terms</loc>");

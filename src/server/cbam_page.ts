@@ -8,6 +8,7 @@ import {
   parseStrictFiniteNumber,
   renderSandboxResultSection,
 } from "./playground_page.js";
+import { renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
 export const CBAM_PAGE_CSP = PLAYGROUND_PAGE_CSP;
 
@@ -69,7 +70,7 @@ export function renderCbamPage(options: {
         <td class="mono num">${row.ukInScopeCount}</td>
         <td class="mono num">${row.euInScopeCount}</td>
         <td class="mono num">${rangeText}</td>
-        <td><code class="mono">${escapeHtml(row.sampleCnCode)}</code> &mdash; ${escapeHtml(row.sampleDescription)}</td>
+        <td class="example-col"><code class="mono">${escapeHtml(row.sampleCnCode)}</code> &mdash; ${escapeHtml(row.sampleDescription)}</td>
       </tr>`;
     })
     .join("");
@@ -104,7 +105,9 @@ export function renderCbamPage(options: {
   <style>${PLAYGROUND_PAGE_CSS}</style>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to CBAM checker</a>
   <div class="wrap">
+    ${renderTopNav("/uk-cbam-2027")}
     <header>
       <div class="eyebrow">UK CBAM Go-Live: 1 January 2027 &middot; HMRC Force-of-Law Snapshot (${escapeHtml(snapshot.builtAtUtc.slice(0, 10))})</div>
       <h1>UK CBAM 2027 Statutory CN Code &amp; Emissions Checker</h1>
@@ -112,11 +115,12 @@ export function renderCbamPage(options: {
       <div class="actions">
         <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
         <a class="btn" href="/try">Full Sandbox (/try)</a>
-        <a class="btn" href="/">All 20 MCP Tools</a>
+        <a class="btn" href="/">Overview (All Tools)</a>
+        <a class="btn" href="/llms.txt">/llms.txt</a>
       </div>
     </header>
 
-    <main>
+    <main id="main">
       ${renderSandboxResultSection(config, state)}
 
       <section aria-labelledby="checker-heading">
@@ -126,17 +130,17 @@ export function renderCbamPage(options: {
         </div>
         <div class="card">
           <form method="POST" action="/uk-cbam-2027" class="form-stack">
-            <div class="tool-grid">
+            <div class="cbam-form-grid">
               <div class="field">
                 <label for="cbam-cn">8- or 10-Digit CN / Commodity Code</label>
                 <input id="cbam-cn" name="cnCode" placeholder="e.g. 72081000 or 2523.10.00" value="${escapeHtml(formValues["cnCode"] ?? "72081000")}" required>
               </div>
               <div class="field">
-                <label for="cbam-mass">Net Mass in Tonnes (leave blank for Scope Check only)</label>
+                <label for="cbam-mass">Net Mass in Tonnes (optional)</label>
                 <input id="cbam-mass" name="netMassTonnes" placeholder="e.g. 100" value="${escapeHtml(formValues["netMassTonnes"] ?? "")}">
               </div>
               <div class="field">
-                <label for="cbam-price">Benchmark Carbon Price £/tCO2e (optional, used with Tonnes)</label>
+                <label for="cbam-price">Carbon Price £/tCO2e (optional)</label>
                 <input id="cbam-price" name="carbonPricePerTonne" placeholder="e.g. 45" value="${escapeHtml(formValues["carbonPricePerTonne"] ?? "")}">
               </div>
             </div>
@@ -148,7 +152,7 @@ export function renderCbamPage(options: {
       </section>
 
       <section aria-labelledby="sectors-heading">
-        <h2 id="sectors-heading">Live Statutory Sector Coverage (Snapshot SHA-256: <code class="mono">${escapeHtml(snapshot.sqliteSha256.slice(0, 12))}...</code>)</h2>
+        <h2 id="sectors-heading">Live Statutory Sector Coverage &mdash; Snapshot <code class="mono">${escapeHtml(snapshot.sqliteSha256.slice(0, 12))}...</code></h2>
         <div class="table-wrap">
           <table>
             <thead>
@@ -188,10 +192,7 @@ export function renderCbamPage(options: {
       </section>
     </main>
 
-    <footer>
-      <span>UK CBAM 2027 Reference &middot; Built ${escapeHtml(snapshot.builtAtUtc)} &middot; HGN Industries Ltd</span>
-      <span><a href="/">Home</a> &middot; <a href="/try">Live Sandbox</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a></span>
-    </footer>
+    ${renderSiteFooter(`UK CBAM 2027 Reference &middot; Built ${escapeHtml(snapshot.builtAtUtc)}`)}
   </div>
 </body>
 </html>

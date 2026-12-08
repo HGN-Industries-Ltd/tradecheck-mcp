@@ -30,6 +30,7 @@ export function renderSitemapXml(config: AppConfig, snapshot: SnapshotManifest):
     { path: "/", priority: "1.0" },
     { path: "/uk-cbam-2027", priority: "0.9" },
     { path: "/try", priority: "0.8" },
+    { path: "/status", priority: "0.6" },
     { path: "/llms.txt", priority: "0.7" },
     { path: "/privacy", priority: "0.5" },
     { path: "/terms", priority: "0.4" },

@@ -3,6 +3,7 @@ import type { AppConfig } from "../config.js";
 import { STRIPE_MPP_MIN_AMOUNT_USD } from "../payments/types.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
+import { renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
 export const LANDING_PAGE_CSS = `
 :root {
@@ -71,6 +72,53 @@ body {
   margin: 0 auto;
   padding: 24px 16px 48px;
 }
+.top-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 16px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--fg);
+  text-decoration: none;
+}
+.nav-brand:hover { color: var(--accent); }
+.nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.nav-link:hover {
+  color: var(--fg);
+  background: var(--surface-subtle);
+}
+.nav-link[aria-current="page"] {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--status-bg);
+}
 header {
   padding-bottom: 24px;
   border-bottom: 1px solid var(--border);
@@ -88,6 +136,11 @@ header {
   border: 1px solid var(--status-border);
   margin-bottom: 12px;
 }
+.status-badge-warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-border);
+}
 h1 {
   margin: 0 0 8px;
   font-size: 1.75rem;
@@ -101,7 +154,18 @@ h2 {
   line-height: 1.35;
   font-weight: 600;
 }
+h3 {
+  margin: 0 0 6px;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  font-weight: 600;
+}
 p { margin: 0 0 12px; }
+a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+a:hover { color: var(--accent-hover); }
 .lead {
   color: var(--muted);
   max-width: 68ch;
@@ -112,10 +176,17 @@ p { margin: 0 0 12px; }
   flex-wrap: wrap;
   gap: 8px;
 }
+.actions + .card,
+.actions + .snippets,
+.rail-list + .actions {
+  margin-top: 16px;
+}
 .btn {
   display: inline-flex;
   align-items: center;
-  padding: 8px 14px;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
   border-radius: 6px;
   font-size: 0.875rem;
   font-weight: 600;
@@ -125,7 +196,7 @@ p { margin: 0 0 12px; }
   color: var(--fg);
   transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
-.btn:hover { background: var(--surface-subtle); border-color: var(--muted); }
+.btn:hover { background: var(--surface-subtle); border-color: var(--muted); color: var(--fg); }
 .btn:active { transform: translateY(1px); }
 .btn:focus-visible, a:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
@@ -139,11 +210,17 @@ p { margin: 0 0 12px; }
 .btn-primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+  color: var(--accent-fg);
 }
 section { margin-top: 32px; }
 .meta-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+}
+.pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 12px;
 }
 .card {
@@ -151,6 +228,24 @@ section { margin-top: 32px; }
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 16px;
+}
+.tier-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tier-card.is-featured {
+  border-color: var(--accent);
+}
+.tier-price {
+  font-size: 1.375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.tier-card .actions {
+  margin-top: auto;
+  padding-top: 8px;
 }
 .card-label {
   display: block;
@@ -166,7 +261,7 @@ section { margin-top: 32px; }
 }
 .rail-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
   gap: 12px;
   list-style: none;
   padding: 0;
@@ -180,6 +275,26 @@ section { margin-top: 32px; }
   font-size: 0.875rem;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+.legal-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 20px 24px;
+  margin-top: 16px;
+}
+.legal-section h2 { margin-bottom: 10px; }
+.legal-section ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+.legal-section li { margin-bottom: 6px; }
+.legal-section p:last-child { margin-bottom: 0; }
+.legal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
 }
 .notice {
   background: var(--warn-bg);
@@ -282,11 +397,11 @@ footer {
   gap: 8px 16px;
 }
 footer a {
-  color: var(--fg);
-  text-decoration: underline;
+  color: var(--muted);
+  text-decoration: none;
   text-underline-offset: 2px;
 }
-footer a:hover { color: var(--accent); }
+footer a:hover { color: var(--accent); text-decoration: underline; }
 `.trim();
 
 const LANDING_PAGE_STYLE_SHA256 = createHash("sha256")
@@ -361,18 +476,18 @@ export function renderLandingPage(
   const railItems: string[] = [];
   if (config.X402_RECEIVER_ADDRESS) {
     railItems.push(
-      `<li class="card"><div class="rail-title">x402 Crypto Micropayments</div><div class="rail-detail">USDC on <code>${escapeHtml(config.X402_NETWORK)}</code> to <code>${escapeHtml(config.X402_RECEIVER_ADDRESS)}</code> via <code>${escapeHtml(config.X402_FACILITATOR_URL)}</code>. Exact per-call pricing from $0.03 USD.</div></li>`
+      `<li class="card"><div class="rail-title">x402 Crypto Micropayments</div><div class="rail-detail">Exact per-call pricing from $0.03 USD in USDC on <code>${escapeHtml(config.X402_NETWORK)}</code> via <code>${escapeHtml(config.X402_FACILITATOR_URL)}</code>.<br>Receiver: <code>${escapeHtml(config.X402_RECEIVER_ADDRESS)}</code></div></li>`
     );
   }
   if (stripeActive && config.STRIPE_PROFILE_ID) {
     const tempoNote = config.STRIPE_TEMPO_DEPOSIT_ADDRESS
-      ? ` Tempo stablecoin micropayments enabled from $0.01 USD (exact per-call pricing; deposit <code>${escapeHtml(config.STRIPE_TEMPO_DEPOSIT_ADDRESS)}</code>).`
+      ? `<br>Tempo stablecoins from $0.01 USD: <code>${escapeHtml(config.STRIPE_TEMPO_DEPOSIT_ADDRESS)}</code>`
       : "";
     const checkoutNote = checkoutHref
       ? ` Browser requests redirect to <a href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Stripe Checkout</a>.`
       : "";
     railItems.push(
-      `<li class="card"><div class="rail-title">Stripe Machine Payments Protocol (MPP)</div><div class="rail-detail">Profile <code>${escapeHtml(config.STRIPE_PROFILE_ID)}</code> ($${STRIPE_MPP_MIN_AMOUNT_USD.toFixed(2)} USD minimum per card charge; use bulk tools at $0.75&ndash;$1.00 for $0.03&ndash;$0.05/item card economics).${tempoNote}${checkoutNote}</div></li>`
+      `<li class="card"><div class="rail-title">Stripe Machine Payments Protocol (MPP)</div><div class="rail-detail">Profile <code>${escapeHtml(config.STRIPE_PROFILE_ID)}</code> ($${STRIPE_MPP_MIN_AMOUNT_USD.toFixed(2)} USD minimum per card charge; use bulk tools at $0.75&ndash;$1.00 for $0.03&ndash;$0.05/item card economics).${checkoutNote}${tempoNote}</div></li>`
     );
   }
   if (bearerKeysActive) {
@@ -398,6 +513,30 @@ export function renderLandingPage(
       `<li class="card"><div class="rail-title">MCP Marketplace License Key</div><div class="rail-detail">Send <code>x-mcp-license-key</code> header ($29/mo tier for 1,500 calls/mo).</div></li>`
     );
   }
+
+  const pricingCards: string[] = [];
+  if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
+    pricingCards.push(
+      `<div class="card tier-card"><div class="rail-title">Free Sandbox</div><div class="tier-price">$0</div><div class="rail-detail">${config.FREE_TRIAL_DAILY_LIMIT} single-tool calls/day via browser sandbox or <code>Bearer tradecheck_trial</code>. No card required.</div><div class="actions"><a class="btn" href="/try">Try Live Demo (Free)</a></div></div>`
+    );
+  }
+  if (creditPackHref) {
+    pricingCards.push(
+      `<div class="card tier-card"><div class="rail-title">Credit Pack</div><div class="tier-price">$10 <span class="rail-detail">one-time</span></div><div class="rail-detail">250 paid calls via instant <code>pmcp_live_</code> Bearer key. Zero-billing precheck on missed lookups.</div><div class="actions"><a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a></div></div>`
+    );
+  }
+  if (checkoutHref) {
+    pricingCards.push(
+      `<div class="card tier-card is-featured"><div class="rail-title">Pro Monthly</div><div class="tier-price">$29/mo</div><div class="rail-detail">1,500 paid calls/month including 25-item batch tools. Cancel anytime from billing email.</div><div class="actions"><a class="btn btn-primary" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a></div></div>`
+    );
+  }
+  const pricingSection =
+    pricingCards.length > 0
+      ? `<section id="pricing" aria-labelledby="pricing-heading">
+        <h2 id="pricing-heading">Plans &amp; Pricing</h2>
+        <div class="pricing-grid">${pricingCards.join("")}</div>
+      </section>`
+      : "";
 
   const railsSection =
     railItems.length > 0
@@ -461,12 +600,10 @@ export function renderLandingPage(
           </div>`
       : "";
 
-  const checkoutCta = checkoutHref
-    ? `<a class="btn" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a>`
-    : "";
-  const creditPackCta = creditPackHref
-    ? `<a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a>`
-    : "";
+  const shortSha =
+    snapshot.sqliteSha256.length > 16
+      ? `${snapshot.sqliteSha256.slice(0, 16)}&hellip;`
+      : escapeHtml(snapshot.sqliteSha256);
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -483,6 +620,7 @@ export function renderLandingPage(
 <body>
   <a class="skip-link" href="#tools">Skip to tool catalog</a>
   <div class="wrap">
+    ${renderTopNav("/")}
     <header>
       <div class="eyebrow">Live &middot; Zero-LLM Deterministic Fast Path &middot; ${escapeHtml(config.GCP_REGION)}</div>
       <h1>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</h1>
@@ -490,11 +628,7 @@ export function renderLandingPage(
       <div class="actions">
         <a class="btn btn-primary" href="/try">Try Live Demo (Free)</a>
         <a class="btn" href="/uk-cbam-2027">UK CBAM 2027 Checker</a>
-        <a class="btn" href="${escapeHtml(cursorInstallHref)}">Add to Cursor</a>
-        ${checkoutCta}
-        ${creditPackCta}
-        <a class="btn" href="/llms.txt">Read /llms.txt</a>
-        <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub</a>
+        <a class="btn" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
       </div>
     </header>
 
@@ -502,8 +636,8 @@ export function renderLandingPage(
       <section aria-label="Service status and snapshot metadata">
         <div class="meta-grid">
           <div class="card">
-            <span class="card-label">Streamable HTTP MCP Endpoint</span>
-            <span class="card-value">POST ${escapeHtml(mcpUrl)}</span>
+            <span class="card-label">Streamable HTTP MCP Endpoint (POST)</span>
+            <span class="card-value">${escapeHtml(mcpUrl)}</span>
           </div>
           <div class="card">
             <span class="card-label">Active Tools &amp; Packs</span>
@@ -515,10 +649,12 @@ export function renderLandingPage(
           </div>
           <div class="card">
             <span class="card-label">Snapshot SHA-256</span>
-            <span class="card-value" title="${escapeHtml(snapshot.sqliteSha256)}">${escapeHtml(snapshot.sqliteSha256)}</span>
+            <span class="card-value" title="${escapeHtml(snapshot.sqliteSha256)}">${shortSha} &middot; <a href="/status">Live status</a></span>
           </div>
         </div>
       </section>
+
+      ${pricingSection}
 
       <section aria-labelledby="rails-heading">
         <h2 id="rails-heading">Payment Rails (HTTP 402 on <code>tools/call</code>)</h2>
@@ -536,6 +672,8 @@ export function renderLandingPage(
         <div class="actions">
           <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
           <a class="btn" href="/try">Open Browser Sandbox</a>
+          <a class="btn" href="/llms.txt">Read /llms.txt</a>
+          <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub</a>
         </div>
         <div class="snippets">
           <div>
@@ -551,10 +689,7 @@ export function renderLandingPage(
       </section>
     </main>
 
-    <footer>
-      <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code> &middot; HGN Industries Ltd</span>
-      <span><a href="/try">Live Sandbox</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/health">/health</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a> &middot; <a href="https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md" rel="noopener noreferrer">Security Policy</a></span>
-    </footer>
+    ${renderSiteFooter(`Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; Schema: <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code>`)}
   </div>
 </body>
 </html>

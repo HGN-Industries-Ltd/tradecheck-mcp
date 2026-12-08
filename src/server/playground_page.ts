@@ -7,6 +7,7 @@ import {
   escapeHtml,
   safeExternalHref,
 } from "./landing_page.js";
+import { renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
 export type PlaygroundToolName =
   | "cbam_scope_check"
@@ -45,13 +46,28 @@ export const PLAYGROUND_PAGE_CSS = `
 ${LANDING_PAGE_CSS}
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
 }
-.form-stack {
+.tool-grid .card {
+  display: flex;
+  flex-direction: column;
+}
+.cbam-form-grid {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.form-stack {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   margin-top: 12px;
+  flex: 1;
+}
+.tool-grid .form-stack button[type="submit"] {
+  margin-top: auto;
+  align-self: flex-start;
 }
 .field {
   display: grid;
@@ -65,6 +81,7 @@ ${LANDING_PAGE_CSS}
 .field input,
 .field select {
   width: 100%;
+  min-height: 44px;
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -93,6 +110,9 @@ ${LANDING_PAGE_CSS}
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.example-col {
+  min-width: 190px;
 }
 .btn { cursor: pointer; font-family: var(--sans); }
 .inline-form { display: inline-flex; }
@@ -309,7 +329,9 @@ export function renderPlaygroundPage(options: {
   <style>${PLAYGROUND_PAGE_CSS}</style>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to sandbox</a>
   <div class="wrap">
+    ${renderTopNav("/try")}
     <header>
       <div class="eyebrow">Live Zero-LLM Sandbox &middot; ${config.FREE_TRIAL_DAILY_LIMIT} Free Calls/Day &middot; Snapshot ${escapeHtml(snapshot.builtAtUtc.slice(0, 10))}</div>
       <h1>TradeCheck MCP — Interactive Compliance Sandbox</h1>
@@ -317,12 +339,12 @@ export function renderPlaygroundPage(options: {
       <div class="actions">
         <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
         <a class="btn" href="/uk-cbam-2027">UK CBAM 2027 Checker</a>
-        <a class="btn" href="/">All 20 Tools</a>
+        <a class="btn" href="/">Overview (All Tools)</a>
         <a class="btn" href="/llms.txt">/llms.txt</a>
       </div>
     </header>
 
-    <main>
+    <main id="main">
       ${renderSandboxResultSection(config, state)}
 
       <section aria-labelledby="presets-heading">
@@ -452,10 +474,7 @@ export function renderPlaygroundPage(options: {
       </section>
     </main>
 
-    <footer>
-      <span>Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code> &middot; HGN Industries Ltd</span>
-      <span><a href="/">Home</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a></span>
-    </footer>
+    ${renderSiteFooter(`Official MCP Registry: <code class="mono">io.github.HGN-ind/tradecheck-mcp</code>`)}
   </div>
 </body>
 </html>
