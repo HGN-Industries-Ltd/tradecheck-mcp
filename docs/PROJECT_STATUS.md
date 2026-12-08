@@ -38,6 +38,6 @@
 
 ---
 
-## 4. Open Milestones
-1. Execute live Stripe `$1` / real-money checkout-to-refund E2E drill and record Stripe event/refund IDs (closes Phase 5).
-2. Confirm unattended `2026-12-09 03:00 UTC` `paidmcp-supervisor` scheduled execution + `ops@hgn.industries` `SPF`/`DKIM`/`DMARC` readiness before reinstating outreach (Phase 6 canary exit).
+## 4. Phase 5 Sign-Off & Open Phase 6 Milestones
+- **Phase 5 (`GO`, 2026-12-08):** Live `$10` Credit Pack E2E drill passed end-to-end (`cs_live_b0HlQ4D7Zc7DR9PqYpIPpjYuHXvsFbrxsg4fJU9kNgj5pe6uK3DPMPjoKl`, `re_3UkXeG209Bk5gWYX0HqW1QQi`, post-refund `HTTP 402` key revocation verified, `0` Cloud Run errors).
+1. Confirm unattended `2026-12-09 03:00 UTC` `paidmcp-supervisor` scheduled execution + `ops@hgn.industries` `SPF`/`DKIM`/`DMARC` readiness before reinstating outreach (Phase 6 canary exit).

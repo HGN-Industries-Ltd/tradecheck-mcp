@@ -1,6 +1,6 @@
 # SaaS Phase Gate Log — TradeCheck MCP (HGN Industries Ltd)
 
-**Current Phase:** Phase 5 — Pre-Flight Audit & Live `$1` Drill (Canary Active)
+**Current Phase:** Phase 6 — Launch, Canary & Retro (Phase 5 GO Complete)
 **Updated:** 2026-12-08
 
 | Phase | Owner / Mode | Artifact | Status | Gate Date & Waiver / Evidence Notes |
@@ -10,5 +10,5 @@
 | 2. UX & Anti-Slop Design | Staff Designer | `src/server/*_page.ts` · `src/server/legal_pages.ts` | PASS (Legal Routes Added) | 2026-12-08: Public routes `/`, `/try`, `/uk-cbam-2027`, `/privacy`, `/terms`, `/refunds`, `/support`, `/llms.txt`, `/sitemap.xml` with zero-JS/hash-pinned CSP (`default-src 'none'`). |
 | 3. Vertical-Slice Build | Builder + TDD | [PROJECT_STATUS.md](../PROJECT_STATUS.md) | DONE | 2026-12-08: 20 deterministic MCP tools across 7 packs; Vitest, Pytest, `tsc --noEmit`, and Plane 1 + Plane 2 Docker CI smoke tests green (`37de4c4`). |
 | 4. Adversarial Code, Sec & QA | Reviewer + QA | Gate Ledger | PASS | 2026-12-08: Code/security P0–P2 audit (`5aaacfa`), cross-product webhook isolation (`c21d8c7`), and live desktop (`1280x800`) + mobile (`375x812`) browser QA across all 7 HTML routes (`/`, `/try`, `/uk-cbam-2027`, `/privacy`, `/terms`, `/refunds`, `/support`) passed with `0` console/network errors and `0px` horizontal overflow after fixing `.snippets` grid width in `ae3bf63`. |
-| 5. Pre-Flight & Live `$1` Drill | Lead SaaS Eng | [LAUNCH_RUNBOOK.md](../LAUNCH_RUNBOOK.md) | PENDING LIVE `$1` DRILL | Pre-flight infra, CI, Plane 1 & Plane 2 deploys verified green. Needs live real-money Stripe Checkout → webhook → API key → paid `/mcp` tool call → refund & cleanup drill with recorded event IDs. |
+| 5. Pre-Flight & Live `$1` Drill | Lead SaaS Eng | [LAUNCH_RUNBOOK.md](../LAUNCH_RUNBOOK.md) | GO | 2026-12-08: Pre-flight infra/CI/deploys green + live `$10` Credit Pack E2E drill passed (`session: cs_live_b0HlQ4D7Zc7DR9PqYpIPpjYuHXvsFbrxsg4fJU9kNgj5pe6uK3DPMPjoKl`, `pi_3UkXeG209Bk5gWYX07OpfIr1`, `ch_3UkXeG209Bk5gWYX093UBN2v`, `evt_1UkXeJ209Bk5gWYX9QFk174R`, settlement `ak_cf6e56fa60b6_7ab247db`, `SnapshotMissError` `X-TradeCheck-Billed: false`, one-time reveal replay non-leak `HTTP 200`, refund `re_3UkXeG209Bk5gWYX0HqW1QQi`, `evt_3UkXeG209Bk5gWYX0b4o7uG6`, post-refund `HTTP 402` revocation, `0` Cloud Run errors). |
 | 6. Launch, Canary & Retro | Ops + EM | [PROJECT_STATUS.md](../PROJECT_STATUS.md) | ACTIVE CANARY | Monitoring 24–72h post-fix window (`paidmcp-api` 0 errors/24h, live snapshot `2026-12-08T07:54:46Z`). Verify `2026-12-09 03:00 UTC` unattended `paidmcp-supervisor` cron; `ops@hgn.industries` outreach paused (~7 days from `2026-12-06`). |
