@@ -18,8 +18,8 @@
   - Billing isolation: strict Stripe Checkout PaymentLink/Price/app metadata allowlist (`c21d8c7`) + dedicated `PAIDMCP_STRIPE_SECRET_KEY` (`af73893`).
 - **Plane 2 (Cloud Run Job `paidmcp-supervisor`):**
   - Active image: `europe-west2-docker.pkg.dev/festive-courier-494116-v7/paidmcp/plane2-supervisor:37de4c4`.
-  - Daily schedule: `03:00 UTC`. Verified live run `paidmcp-supervisor-cnkr7` exited `0` (`SNAPSHOT_PUBLISHED`).
-  - Live verified SQLite snapshot: `builtAtUtc: 2026-12-08T07:54:46Z`, `sqliteSha256: f0f4cdb294acf894c9aed0dcc1e9f8fa3eb14d6b9fae35178bee3f2e9c5f359f` (`571` UK CBAM CN rules, `26,040` sanctions entries / `34,657` aliases, `60` AML countries, `35` export control entries, `27` CN correlations).
+  - Daily schedule: `03:00 UTC`. Verified unattended scheduled run `paidmcp-supervisor-4gf4v` (`2026-12-09T03:01:26Z`) exited `0` (`1/1`, `SNAPSHOT_PUBLISHED`), detecting `+33` UK FCDO/US OFAC sanctions entries and queueing 3 approval-gated social drafts.
+  - Live verified SQLite snapshot: `builtAtUtc: 2026-12-09T03:00:34Z`, `sqliteSha256: ded60c928a3e7c5f788958d00ddf61083e6c7371004195fd0031fe489d2e0499` (`571` UK CBAM CN rules, `26,073` sanctions entries / `34,657` aliases, `60` AML countries, `35` export control entries, `27` CN correlations).
 
 ---
 
@@ -33,11 +33,17 @@
 
 ## 3. Growth & Operations State
 - **GSC Sitemap:** Active (`sc-domain:hgn.industries`).
-- **Open Directory PRs:** `punkpeye/awesome-remote-mcp-servers#6801`, `punkpeye/awesome-mcp-servers#21397`, `xpaysh/awesome-x402#2453`, `chatmcp/mcpso#8744`.
+- **Email Deliverability DNS (`hgn.industries`):** Verified `2026-12-09` — `MX smtp.google.com`, `SPF v=spf1 include:_spf.google.com -all`, 2048-bit RSA `google._domainkey` DKIM, `DMARC p=reject` (Cloudflare reporting); `0` transactional bounces since Phase 5 deploy.
+- **Open Directory Submissions:** `punkpeye/awesome-remote-mcp-servers#6801` (PR, OPEN — bot flagged auth marker mismatch + Glama backlink requirement), `punkpeye/awesome-mcp-servers#21397` (PR, OPEN — Glama badge check passed), `xpaysh/awesome-x402#2453` (PR, OPEN), `chatmcp/mcpso#8744` (Issue, OPEN).
 - **Outbound Email:** Paused from `2026-12-06` (~7-day `ops@hgn.industries` warmup window; 14 Gmail drafts retained untouched in Drafts awaiting explicit reinstatement).
 
 ---
 
-## 4. Phase 5 Sign-Off & Open Phase 6 Milestones
+## 4. Lifecycle Sign-Off & Post-Canary Backlog
 - **Phase 5 (`GO`, 2026-12-08):** Live `$10` Credit Pack E2E drill passed end-to-end (`cs_live_b0HlQ4D7Zc7DR9PqYpIPpjYuHXvsFbrxsg4fJU9kNgj5pe6uK3DPMPjoKl`, `re_3UkXeG209Bk5gWYX0HqW1QQi`, post-refund `HTTP 402` key revocation verified, `0` Cloud Run errors).
-1. Confirm unattended `2026-12-09 03:00 UTC` `paidmcp-supervisor` scheduled execution + `ops@hgn.industries` `SPF`/`DKIM`/`DMARC` readiness before reinstating outreach (Phase 6 canary exit).
+- **Phase 6 (`STABLE`, 2026-12-09):** 24h `paidmcp-api-00023-fcg` canary (`0` errors, `0` `5xx`), 48h Stripe webhooks (`11/11` `HTTP 200`), unattended `paidmcp-supervisor-4gf4v` (`1/1`) + hot-reload (`ded60c928a3e...`), and `hgn.industries` email DNS (`SPF -all` / `DKIM` / `DMARC p=reject`) all verified.
+
+### Optional Post-Canary Next Steps
+1. Unblock `punkpeye/awesome-remote-mcp-servers#6801` (reconcile auth marker + Glama connector backlink) when ready.
+2. Review/approve the 3 `2026-12-09` `+33 sanctions` social drafts (`post_39970602634df4d1290b`, `post_e5d2f2369be6142618c4`, `post_22edd16b8f4d0eb95005`) if desired.
+3. Unpause and send the 14 UK B2B pilot Gmail drafts in `ops@hgn.industries` upon explicit user approval (~`2026-12-13`).
