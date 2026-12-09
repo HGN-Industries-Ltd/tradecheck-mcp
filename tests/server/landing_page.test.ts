@@ -213,4 +213,34 @@ describe("renderLandingPage", () => {
       store.close();
     }
   });
+
+  it("renders the tool catalog table with fixed proportional columns and stacked tool-cell layout", () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "all",
+      GCP_REGION: "europe-west2",
+      PUBLIC_BASE_URL: "https://api.paidmcp.dev",
+      STRIPE_SECRET_KEY: "sk_test_dummy",
+      STRIPE_PROFILE_ID: "prof_live_123",
+      STRIPE_CHECKOUT_URL: "https://buy.stripe.com/test_link",
+      MPP_SECRET_KEY: "mpp_secret_test_1234567890",
+    });
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    try {
+      const registry = composeRegistry(config.ACTIVE_PACKS, store);
+      const html = renderLandingPage(config, registry, store.getMetadata());
+
+      expect(html).toContain('<table class="catalog-table">');
+      expect(html).toContain('<colgroup>');
+      expect(html).toContain('<col class="col-tool">');
+      expect(html).toContain('<col class="col-pack">');
+      expect(html).toContain('<col class="col-price">');
+      expect(html).toContain('<col class="col-desc">');
+      expect(html).toContain('<div class="tool-cell"><span class="tool-name">');
+      expect(LANDING_PAGE_CSS).toContain("table-layout: fixed;");
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -68,7 +68,7 @@ body {
 }
 .skip-link:focus { left: 16px; z-index: 10; }
 .wrap {
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 24px 16px 48px;
 }
@@ -316,18 +316,46 @@ table {
   font-size: 0.875rem;
   text-align: left;
 }
+.catalog-table {
+  table-layout: fixed;
+  min-width: 780px;
+}
+.col-tool { width: 25%; }
+.col-pack { width: 12%; }
+.col-price { width: 9%; }
+.col-desc { width: auto; }
 th, td {
-  padding: 12px 16px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+  line-height: 1.45;
 }
 tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-subtle); }
 th {
   background: var(--surface-subtle);
   font-weight: 600;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--muted);
   white-space: nowrap;
+}
+.tool-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.tool-name {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.desc-cell {
+  color: var(--muted);
+  overflow-wrap: break-word;
 }
 .mono {
   font-family: var(--mono);
@@ -339,13 +367,22 @@ th {
 }
 .badge {
   display: inline-block;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 4px;
   font-family: var(--mono);
   font-size: 0.75rem;
+  white-space: nowrap;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   color: var(--fg);
+}
+.badge-preview {
+  font-family: var(--sans);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-fg);
 }
 code {
   font-family: var(--mono);
@@ -543,19 +580,20 @@ export function renderLandingPage(
       ? `<ul class="rail-list">${railItems.join("")}</ul>`
       : `<div class="notice"><strong>Development standby:</strong> No live payment rail is configured in this environment. Set <code>X402_RECEIVER_ADDRESS</code>, <code>STRIPE_PROFILE_ID</code>, <code>API_KEY_STORE_MODE</code>, or <code>MCP_MARKETPLACE_API_KEY</code> to enable HTTP 402 billing.</div>`;
 
+  const stripePriceCol = stripeActive ? `<col class="col-price">` : "";
   const stripePriceColHeader = stripeActive ? `<th class="num">Stripe MPP</th>` : "";
   const toolsSection =
     tools.length > 0
-      ? `<div class="table-wrap"><table><thead><tr><th>Tool</th><th>Pack</th><th class="num">x402 USD</th>${stripePriceColHeader}<th>Description</th></tr></thead><tbody>${tools
+      ? `<div class="table-wrap"><table class="catalog-table"><colgroup><col class="col-tool"><col class="col-pack"><col class="col-price">${stripePriceCol}<col class="col-desc"></colgroup><thead><tr><th>Tool</th><th>Pack</th><th class="num">x402 USD</th>${stripePriceColHeader}<th>Description</th></tr></thead><tbody>${tools
           .map((tool) => {
             const stripeCell = stripeActive
               ? `<td class="mono num">$${Math.max(tool.priceUsd, STRIPE_MPP_MIN_AMOUNT_USD).toFixed(2)}</td>`
               : "";
             const previewBadge =
               tool.coverageTier === "preview_sample"
-                ? ` <span class="badge">Preview (sample)</span>`
+                ? `<span class="badge badge-preview">Preview (sample)</span>`
                 : "";
-            return `<tr><td class="mono">${escapeHtml(tool.name)}${previewBadge}</td><td><span class="badge">${escapeHtml(tool.packId ?? "custom")}</span></td><td class="mono num">$${tool.priceUsd.toFixed(2)}</td>${stripeCell}<td>${escapeHtml(tool.description)}</td></tr>`;
+            return `<tr><td><div class="tool-cell"><span class="tool-name">${escapeHtml(tool.name)}</span>${previewBadge}</div></td><td><span class="badge">${escapeHtml(tool.packId ?? "custom")}</span></td><td class="mono num">$${tool.priceUsd.toFixed(2)}</td>${stripeCell}<td class="desc-cell">${escapeHtml(tool.description)}</td></tr>`;
           })
           .join("")}</tbody></table></div>`
       : `<div class="notice"><strong>No tools registered:</strong> Check <code>ACTIVE_PACKS</code> configuration and snapshot integrity.</div>`;
