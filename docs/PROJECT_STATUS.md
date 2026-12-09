@@ -1,7 +1,7 @@
 # TradeCheck MCP — Project Status
 
-**Last Updated:** 2026-12-08 (UTC)
-**Operator:** HGN Industries Ltd (United Kingdom) · Support: `ops@hgn.industries`
+**Last Updated:** 2026-12-09 (UTC)
+**Operator:** HGN Industries Ltd (Scotland, Company No. `SC910709`, Edinburgh, UK) · Support: `ops@hgn.industries`
 **Public Origin:** `https://mcp.hgn.industries`
 **Lifecycle Gate:** See [docs/phases/PHASE_GATE_LOG.md](phases/PHASE_GATE_LOG.md)
 
@@ -10,10 +10,10 @@
 ## 1. Live Production Topology (`europe-west2`)
 - **Edge Proxy:** Cloudflare Worker `paidmcp-edge-proxy` enforcing `x-edge-secret` origin verification (`15dae45`).
 - **Plane 1 (Cloud Run Service `paidmcp-api`):**
-  - Active revision: `paidmcp-api-00022-xbr` (`plane1:ae3bf63`).
-  - Phase 4 browser QA: Verified live across all 7 HTML routes at desktop (`1280x800`) and mobile (`375x812`) with `0` console/network errors and `0px` horizontal overflow.
+  - Active revision: `paidmcp-api-00023-fcg` (`plane1:6a96bbb`).
+  - UI & Legal Release (`2026-12-09`): Added styled `/status` dashboard, unified primary top-nav + footer across all 8 HTML pages, crisp 3-button hero + dedicated Pricing cards on `/`, flush `/try` card actions, balanced 3-column `/uk-cbam-2027` form, `>= 44px` touch targets, and full UK Companies Act 2006 (`SC910709`), Scots law, UCTA 1977, and UK GDPR disclosures. Verified live across desktop (`1280x800`) and mobile (`375x812`) with `0` console/network errors and `0px` horizontal overflow.
   - Serves 20 deterministic, zero-LLM MCP compliance tools across 7 packs (`tariff`, `validate`, `sanctions`, `planning`, `cbam`, `aml`, `export_control`).
-  - Public routes: `/`, `/try`, `/uk-cbam-2027`, `/privacy`, `/terms`, `/refunds`, `/support`, `/llms.txt`, `/sitemap.xml`, `/robots.txt`, `/health`, `/ready`, `/mcp`.
+  - Public routes: `/`, `/try`, `/uk-cbam-2027`, `/status`, `/privacy`, `/terms`, `/refunds`, `/support`, `/llms.txt`, `/sitemap.xml`, `/robots.txt`, `/health`, `/ready`, `/mcp`.
   - Cross-instance replay protection backed by Firestore (`x402_replay_guard`, `stripe_spt_replay:*`).
   - Billing isolation: strict Stripe Checkout PaymentLink/Price/app metadata allowlist (`c21d8c7`) + dedicated `PAIDMCP_STRIPE_SECRET_KEY` (`af73893`).
 - **Plane 2 (Cloud Run Job `paidmcp-supervisor`):**
