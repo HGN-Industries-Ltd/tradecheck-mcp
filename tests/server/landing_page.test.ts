@@ -39,8 +39,8 @@ describe("renderLandingPage", () => {
       expect(html).toContain("TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server");
       expect(html).toContain("HGN Industries Ltd");
       expect(html).toContain("&quot;tradecheck&quot;:");
-      expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp");
-      expect(html).toContain("https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md");
+      expect(html).toContain("https://github.com/HGN-Industries-Ltd/tradecheck-mcp");
+      expect(html).toContain("https://github.com/HGN-Industries-Ltd/tradecheck-mcp/blob/main/SECURITY.md");
       expect(html).toContain('href="/privacy"');
       expect(html).toContain('href="/terms"');
       expect(html).toContain('href="/refunds"');

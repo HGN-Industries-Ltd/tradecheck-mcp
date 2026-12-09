@@ -142,7 +142,7 @@ gcloud run jobs deploy paidmcp-supervisor `
   --tasks=1 `
   --max-retries=0 `
   --task-timeout=15m `
-  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=HGN-ind/tradecheck-mcp,DEAD_LETTER_EMAIL=ops@hgn.industries" `
+  --set-env-vars="HTTP_MAX_RETRIES=0,GOOGLE_GENAI_USE_VERTEXAI=true,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},AI_GATEWAY_BASE_URL=https://gateway.suprawall.example/v1,AI_GATEWAY_DAILY_CAP_USD=10,GCS_SNAPSHOT_BUCKET=${PROJECT_ID}-paidmcp-snapshots,GITHUB_REPO=HGN-Industries-Ltd/tradecheck-mcp,DEAD_LETTER_EMAIL=ops@hgn.industries" `
   --set-secrets="RESEND_API_KEY=RESEND_API_KEY:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest"
 
 # Scope scheduler invoker permission strictly to the supervisor job

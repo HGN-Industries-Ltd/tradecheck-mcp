@@ -151,7 +151,7 @@ def seed_launch_drafts(
                 "• Micropayments: x402 Base USDC ($0.03-$0.07) & Stripe MPP\n"
                 "• API keys: $10 (250) or $29/mo (1,500 calls)\n\n"
                 "https://mcp.hgn.industries\n"
-                "https://github.com/HGN-ind/tradecheck-mcp",
+                "https://github.com/HGN-Industries-Ltd/tradecheck-mcp",
             ),
         ),
         (
@@ -169,7 +169,7 @@ def seed_launch_drafts(
                 "- NHS FHIR UK Core, OpenAPI 3.1 & England GPDO 2015 planning checks\n\n"
                 "Try 5 live calls/day free right now using `Authorization: Bearer tradecheck_trial` in Claude Desktop, Cursor, OpenAI Agents SDK, or curl.\n\n"
                 "Catalog & /llms.txt: https://mcp.hgn.industries\n"
-                "Open-source repo & examples: https://github.com/HGN-ind/tradecheck-mcp\n\n"
+                "Open-source repo & examples: https://github.com/HGN-Industries-Ltd/tradecheck-mcp\n\n"
                 "#UKCBAM #TradeCompliance #RegTech #MCP #AIAgents #FinTech #SupplyChain #AML",
             ),
         ),
@@ -183,7 +183,7 @@ def seed_launch_drafts(
                 "Header: Authorization: Bearer tradecheck_trial\n\n"
                 "MCP Registry: io.github.HGN-ind/tradecheck-mcp\n"
                 "Paid: x402 Base USDC, Stripe MPP, or Bearer keys.\n"
-                "https://github.com/HGN-ind/tradecheck-mcp #AIAgents",
+                "https://github.com/HGN-Industries-Ltd/tradecheck-mcp #AIAgents",
             ),
         ),
     )

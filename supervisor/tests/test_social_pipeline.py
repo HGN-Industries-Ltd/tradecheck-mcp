@@ -250,9 +250,9 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         combined = "\n".join(post.segments)
         assert "TradeCheck MCP" in combined
         assert "tradecheck_trial" in combined
-        assert "HGN-ind/tradecheck-mcp" in combined
+        assert "HGN-Industries-Ltd/tradecheck-mcp" in combined
         assert "io.github.HGN-ind/tradecheck-mcp" in combined
-        assert "https://github.com/HGN-ind/tradecheck-mcp" in combined
+        assert "https://github.com/HGN-Industries-Ltd/tradecheck-mcp" in combined
         assert "https://mcp.hgn.industries" in combined
         assert "PaidMCP" not in combined
         assert "pmcp_trial" not in combined
@@ -560,7 +560,7 @@ def test_runner_auto_drafts_on_snapshot_delta_without_publishing(tmp_path: Any) 
         google_cloud_project="festive-courier-494116-v7",
         gateway=GatewayCapConfig(base_url="https://gateway.example", daily_cap_usd=10.0),
         gcs_snapshot_bucket="paidmcp-test-bucket",
-        github_repo="HGN-ind/tradecheck-mcp",
+        github_repo="HGN-Industries-Ltd/tradecheck-mcp",
         dead_letter_email="ops@hgn.industries",
         social_auto_draft_enabled=True,
     )

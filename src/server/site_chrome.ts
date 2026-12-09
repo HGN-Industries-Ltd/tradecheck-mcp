@@ -4,8 +4,8 @@ export const COMPANY_INFO = {
   companyNumber: "SC910709",
   registeredOffice: "Office 857, 18 Young Street, Unit LGE, Edinburgh, EH2 4JB, United Kingdom",
   contactEmail: "ops@hgn.industries",
-  githubUrl: "https://github.com/HGN-ind/tradecheck-mcp",
-  securityPolicyUrl: "https://github.com/HGN-ind/tradecheck-mcp/blob/main/SECURITY.md",
+  githubUrl: "https://github.com/HGN-Industries-Ltd/tradecheck-mcp",
+  securityPolicyUrl: "https://github.com/HGN-Industries-Ltd/tradecheck-mcp/blob/main/SECURITY.md",
   glamaUrl: "https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp",
 } as const;
 

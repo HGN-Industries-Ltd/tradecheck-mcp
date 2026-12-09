@@ -711,7 +711,7 @@ export function renderLandingPage(
           <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>
           <a class="btn" href="/try">Open Browser Sandbox</a>
           <a class="btn" href="/llms.txt">Read /llms.txt</a>
-          <a class="btn" href="https://github.com/HGN-ind/tradecheck-mcp" rel="noopener noreferrer">GitHub</a>
+          <a class="btn" href="https://github.com/HGN-Industries-Ltd/tradecheck-mcp" rel="noopener noreferrer">GitHub</a>
         </div>
         <div class="snippets">
           <div>

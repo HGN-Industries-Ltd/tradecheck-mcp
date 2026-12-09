@@ -795,7 +795,7 @@ describe("PaidMCP Streamable HTTP server", () => {
         "/status",
         "/health",
         "/try",
-        "https://github.com/HGN-ind/tradecheck-mcp",
+        "https://github.com/HGN-Industries-Ltd/tradecheck-mcp",
       ],
     },
   ])("serves GET and HEAD $path with hash-pinned CSP and rejects POST $path", async ({ path, markers }) => {
