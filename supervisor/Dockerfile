@@ -31,6 +31,8 @@ COPY infra /app/infra
 COPY public /app/public
 COPY config /app/config
 COPY docs /app/docs
+COPY scripts /app/scripts
+COPY SECURITY.md /app/SECURITY.md
 COPY data/paidmcp_test_fixture.sqlite data/paidmcp_test_fixture.manifest.json /app/data/
 
 RUN printf 'node_modules/\n__pycache__/\n.pytest_cache/\n*.pyc\ndist/\ncoverage/\n' > /app/.gitignore \

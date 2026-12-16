@@ -130,7 +130,7 @@ jobs:
             -e SNAPSHOT_MANIFEST_PATH=/app/data/paidmcp_test_fixture.manifest.json \
             tariffbench-plane1:ci
           trap 'docker stop plane1-smoke >/dev/null 2>&1 || true' EXIT
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:18080/health >/dev/null && curl -fsS http://127.0.0.1:18080/ready >/dev/null; then
               curl -fsS http://127.0.0.1:18080/health
               curl -fsS http://127.0.0.1:18080/ready
