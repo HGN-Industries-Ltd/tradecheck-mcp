@@ -1,3 +1,8 @@
+import {
+  FATF_CITATION,
+  FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+  OGL_V3_ATTRIBUTIONS,
+} from "../compliance/attributions.js";
 import type { AppConfig } from "../config.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
@@ -155,6 +160,18 @@ export function renderStatusPage(
             <li><strong>Liveness JSON:</strong> <a href="/health">/health</a> returns raw JSON liveness, active packs, tool count, and snapshot checksum.</li>
             <li><strong>Readiness JSON:</strong> <a href="/ready">/ready</a> returns HTTP 200 when ready or HTTP 503 while draining during Cloud Run shutdown.</li>
             <li><strong>Discovery Manifest:</strong> <a href="/llms.txt">/llms.txt</a> publishes full machine-readable endpoints, payment rails, and tool schemas.</li>
+            <li><strong>OAuth 2.1 Resource Metadata:</strong> <a href="/.well-known/oauth-protected-resource">/.well-known/oauth-protected-resource</a> publishes RFC 9728 metadata aligned with the 2026-07-28 MCP specification.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section aria-labelledby="attributions-heading">
+        <h2 id="attributions-heading">Statutory Data Licensing &amp; Regulatory Disclaimers</h2>
+        <div class="legal-section">
+          <ul>
+            <li><strong>Open Government Licence v3.0:</strong> ${OGL_V3_ATTRIBUTIONS.hmrc} ${OGL_V3_ATTRIBUTIONS.fcdo} ${OGL_V3_ATTRIBUTIONS.companiesHouse} ${OGL_V3_ATTRIBUTIONS.gpdo} ${OGL_V3_ATTRIBUTIONS.nhsEngland}</li>
+            <li><strong>FATF Country Lists (CC BY 4.0):</strong> ${FATF_CITATION} &mdash; ${FATF_VERBATIM_ADAPTATION_DISCLAIMER}</li>
+            <li><strong>1 Jan 2027 Cutover Schedule:</strong> UK CBAM statutory commencement and 2027 tariff code/duty suspension updates go live on <code>2027-01-01</code>. Accuracy of every response is strictly bound to its returned <code>snapshotSha256</code> and <code>builtAtUtc</code> timestamp.</li>
           </ul>
         </div>
       </section>

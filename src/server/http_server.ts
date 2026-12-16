@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildProtectedResourceMetadata } from "../auth/mcp_oauth.js";
 import type { AppConfig, PackId } from "../config.js";
 import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { ApiKeyStore } from "../payments/api_key_store.js";
@@ -14,6 +15,12 @@ import { handleStripeWebhook } from "../payments/stripe_webhook.js";
 import { SnapshotMissError, type ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
 import { CBAM_PAGE_CSP, parseCbamFormParams, renderCbamPage } from "./cbam_page.js";
+import {
+  BILLING_PAGE_CSP,
+  type CheckoutPlan,
+  renderBillingPortalPage,
+  renderCheckoutGatePage,
+} from "./billing_pages.js";
 import { CHECKOUT_SUCCESS_CSP, renderCheckoutSuccessPage } from "./checkout_success_page.js";
 import { LANDING_PAGE_CSP, renderLandingPage } from "./landing_page.js";
 import { renderLlmsTxt } from "./llms_txt.js";
@@ -103,6 +110,17 @@ export interface PaidMcpServerDeps {
   readonly isReady?: () => boolean;
   readonly rateLimiter?: IpRateLimiter;
   readonly rateLimits?: Partial<UnauthenticatedRateLimitConfig> | false;
+  readonly createCheckoutSession?: (params: {
+    readonly plan: CheckoutPlan;
+    readonly priceId: string;
+    readonly successUrl: string;
+    readonly cancelUrl: string;
+    readonly attestedAtUtc: string;
+  }) => Promise<string>;
+  readonly createBillingPortalSession?: (params: {
+    readonly customerId: string;
+    readonly returnUrl: string;
+  }) => Promise<string>;
 }
 
 class PayloadTooLargeError extends Error {
@@ -788,11 +806,266 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
       const revealResult = await apiKeyStore.revealCheckoutKeyOnce(sessionId);
-      const html = renderCheckoutSuccessPage({
+    const html = renderCheckoutSuccessPage({
         result: revealResult,
         publicBaseUrl: config.PUBLIC_BASE_URL,
       });
       res.end(html);
+      return;
+    }
+
+    if (
+      pathname === "/.well-known/oauth-protected-resource" ||
+      pathname === "/.well-known/oauth-protected-resource/mcp"
+    ) {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
+      applySecurityHeaders(res);
+      const body = JSON.stringify(buildProtectedResourceMetadata(config));
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : body);
+      return;
+    }
+
+    if (pathname === "/checkout") {
+      const requestedPlan = parsedUrl.searchParams.get("plan");
+      const plan: CheckoutPlan = requestedPlan === "credit_pack" ? "credit_pack" : "pro_monthly";
+      const cancelled = parsedUrl.searchParams.get("cancelled") === "1";
+
+      if (method === "GET" || method === "HEAD") {
+        if (!enforceRateLimit(req, res, "public_pages")) {
+          return;
+        }
+        applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
+        const html = renderCheckoutGatePage({ config, plan, cancelled });
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(method === "HEAD" ? undefined : html);
+        return;
+      }
+
+      if (method !== "POST") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD, POST" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "checkout_success")) {
+        return;
+      }
+      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
+      const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+      if (!contentType.startsWith("application/x-www-form-urlencoded")) {
+        sendJson(res, 415, {
+          error: "unsupported_media_type",
+          message: "POST /checkout requires Content-Type: application/x-www-form-urlencoded.",
+        });
+        return;
+      }
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readBoundedBody(req, MAX_FORM_BODY_BYTES);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          sendPayloadTooLarge(req, res, err.message);
+          return;
+        }
+        if (err instanceof RequestAbortedError) {
+          return;
+        }
+        throw err;
+      }
+
+      const params = new URLSearchParams(rawBytes.toString("utf8"));
+      const postPlan: CheckoutPlan =
+        params.get("plan")?.trim() === "credit_pack" ? "credit_pack" : "pro_monthly";
+      const attested = params.get("b2b_attestation")?.trim() === "confirmed";
+      if (!attested) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(
+          renderCheckoutGatePage({
+            config,
+            plan: postPlan,
+            errorMessage:
+              "You must confirm the B2B attestation, renewal disclosure, and legal terms before proceeding to checkout.",
+          })
+        );
+        return;
+      }
+
+      const publicOrigin = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+      const priceId =
+        postPlan === "pro_monthly" ? config.STRIPE_PRO_PRICE_ID : config.STRIPE_CREDIT_PACK_PRICE_ID;
+      const attestedAtUtc = new Date().toISOString();
+
+      if (priceId && (deps.createCheckoutSession || webhookStripeClient)) {
+        const successUrl = `${publicOrigin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`;
+        const cancelUrl = `${publicOrigin}/checkout?plan=${postPlan}&cancelled=1`;
+        const redirectUrl = deps.createCheckoutSession
+          ? await deps.createCheckoutSession({
+              plan: postPlan,
+              priceId,
+              successUrl,
+              cancelUrl,
+              attestedAtUtc,
+            })
+          : (
+              await webhookStripeClient!.checkout.sessions.create({
+                mode: postPlan === "pro_monthly" ? "subscription" : "payment",
+                line_items: [{ price: priceId, quantity: 1 }],
+                success_url: successUrl,
+                cancel_url: cancelUrl,
+                metadata: {
+                  app: "tradecheck",
+                  tier: postPlan,
+                  b2b_attestation: "true",
+                  b2b_attested_at_utc: attestedAtUtc,
+                },
+              })
+            ).url;
+
+        if (!redirectUrl) {
+          sendJson(res, 503, { error: "stripe_checkout_url_unavailable" });
+          return;
+        }
+        res.statusCode = 303;
+        res.setHeader("Location", redirectUrl);
+        res.end();
+        return;
+      }
+
+      const paymentLinkRaw =
+        postPlan === "pro_monthly" ? config.STRIPE_CHECKOUT_URL : config.STRIPE_CREDIT_PACK_URL;
+      if (!paymentLinkRaw) {
+        sendJson(res, 503, { error: "stripe_checkout_not_configured" });
+        return;
+      }
+      const redirectDest = new URL(paymentLinkRaw);
+      redirectDest.searchParams.set("client_reference_id", `b2b_attested_${Date.now()}`);
+      res.statusCode = 303;
+      res.setHeader("Location", redirectDest.toString());
+      res.end();
+      return;
+    }
+
+    if (pathname === "/billing") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages")) {
+        return;
+      }
+      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
+      const html = renderBillingPortalPage({ config });
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
+    if (pathname === "/billing/portal") {
+      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "checkout_success")) {
+        return;
+      }
+      const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+      if (!contentType.startsWith("application/x-www-form-urlencoded")) {
+        sendJson(res, 415, {
+          error: "unsupported_media_type",
+          message: "POST /billing/portal requires Content-Type: application/x-www-form-urlencoded.",
+        });
+        return;
+      }
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readBoundedBody(req, MAX_FORM_BODY_BYTES);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          sendPayloadTooLarge(req, res, err.message);
+          return;
+        }
+        if (err instanceof RequestAbortedError) {
+          return;
+        }
+        throw err;
+      }
+
+      const params = new URLSearchParams(rawBytes.toString("utf8"));
+      const rawKey = params.get("apiKey")?.trim() ?? "";
+      if (!apiKeyStore) {
+        if (config.STRIPE_BILLING_PORTAL_URL) {
+          res.statusCode = 303;
+          res.setHeader("Location", config.STRIPE_BILLING_PORTAL_URL);
+          res.end();
+          return;
+        }
+        sendJson(res, 503, { error: "billing_portal_not_configured" });
+        return;
+      }
+
+      const account = await apiKeyStore.lookupBillingAccountByApiKey(rawKey);
+      if (!account.found) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(
+          renderBillingPortalPage({
+            config,
+            errorMessage:
+              "API key was not recognised. Paste your full pmcp_live_ key or use the hosted Stripe Customer Portal email login below.",
+          })
+        );
+        return;
+      }
+
+      const returnUrl = `${config.PUBLIC_BASE_URL.replace(/\/+$/, "")}/billing`;
+      if (account.stripeCustomerId && (deps.createBillingPortalSession || webhookStripeClient)) {
+        const portalUrl = deps.createBillingPortalSession
+          ? await deps.createBillingPortalSession({
+              customerId: account.stripeCustomerId,
+              returnUrl,
+            })
+          : (
+              await webhookStripeClient!.billingPortal.sessions.create({
+                customer: account.stripeCustomerId,
+                return_url: returnUrl,
+              })
+            ).url;
+        res.statusCode = 303;
+        res.setHeader("Location", portalUrl);
+        res.end();
+        return;
+      }
+
+      if (config.STRIPE_BILLING_PORTAL_URL) {
+        res.statusCode = 303;
+        res.setHeader("Location", config.STRIPE_BILLING_PORTAL_URL);
+        res.end();
+        return;
+      }
+
+      res.statusCode = 503;
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        renderBillingPortalPage({
+          config,
+          errorMessage:
+            "Self-service Stripe Billing Portal is not configured in this environment. Email ops@hgn.industries for immediate cancellation.",
+        })
+      );
       return;
     }
 

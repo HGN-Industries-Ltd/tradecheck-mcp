@@ -41,6 +41,9 @@ jobs:
       - name: Run Vitest suite
         run: npm test
 
+      - name: Generate SBOM & enforce license gate
+        run: npm run compliance:sbom
+
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=moderate
 

@@ -74,7 +74,7 @@ export function registerTariffPack(
     name: "tariff_lookup",
     title: "UK & US Customs Tariff Lookup",
     description:
-      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Deterministic UK Global Online Tariff (10-digit commodity) and USITC HTS lookup returning MFN duty, VAT, preferential rates, and Section 301/232 remedies.",
+      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Not a licensed customs broker (19 U.S.C. § 1641; CBP Ruling H290535); deterministic lookup on user-supplied UK Global Online Tariff (10-digit commodity) and USITC HTS codes returning MFN duty, VAT, preferential rates, and Section 301/232 remedies.",
     priceUsd: 0.03,
     packId: "tariff",
     coverageTier: "preview_sample",
@@ -93,7 +93,7 @@ export function registerTariffPack(
     name: "freight_landed_cost",
     title: "UK & US Freight Landed Cost Calculator",
     description:
-      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Deterministic UK/US landed cost calculator in integer minor units covering CIF/FOB valuation, £135 UK de minimis, VAT, preferential rates, Section 301/232 stacking, US MPF, and Ocean HMF.",
+      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Not a licensed customs broker (19 U.S.C. § 1641; CBP Ruling H290535); deterministic landed cost arithmetic on user-supplied commodity/HTS codes covering CIF/FOB valuation, £135 UK de minimis, VAT, preferential rates, Section 301/232 stacking, US MPF, and Ocean HMF.",
     priceUsd: 0.07,
     packId: "tariff",
     coverageTier: "preview_sample",
@@ -115,7 +115,7 @@ export function registerTariffPack(
     name: "tariff_lookup_batch",
     title: "Bulk UK & US Customs Tariff Lookup",
     description:
-      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Bulk deterministic UK Global Online Tariff and USITC HTS lookup for up to 25 commodity codes in one call ($0.75 flat = $0.03/code at max batch; Stripe MPP and x402 native).",
+      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Not a licensed customs broker (19 U.S.C. § 1641); bulk deterministic UK Global Online Tariff and USITC HTS lookup on user-supplied commodity codes for up to 25 codes in one call ($0.75 flat = $0.03/code at max batch; Stripe MPP and x402 native).",
     priceUsd: 0.75,
     packId: "tariff",
     coverageTier: "preview_sample",
@@ -127,7 +127,7 @@ export function registerTariffPack(
     name: "freight_landed_cost_batch",
     title: "Bulk UK & US Freight Landed Cost Calculator",
     description:
-      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Bulk deterministic UK/US landed cost calculator for up to 20 shipments in one call ($1.00 flat = $0.05/shipment at max batch; Stripe MPP and x402 native) with per-row error isolation.",
+      "[Preview — sample dataset: 4 UK & 4 US benchmark codes] Not a licensed customs broker (19 U.S.C. § 1641); bulk deterministic UK/US landed cost arithmetic on user-supplied codes for up to 20 shipments in one call ($1.00 flat = $0.05/shipment at max batch; Stripe MPP and x402 native) with per-row error isolation.",
     priceUsd: 1.0,
     packId: "tariff",
     coverageTier: "preview_sample",

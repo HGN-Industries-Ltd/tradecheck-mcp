@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from "nodemailer";
+import { CORPORATE_DISCLOSURE } from "../compliance/attributions.js";
 import type { ApiKeyTier } from "./api_key_store.js";
 
 export interface WelcomeEmailParams {
@@ -63,6 +64,8 @@ export class SmtpWelcomeEmailSender implements WelcomeEmailSender {
       2
     );
 
+    const publicOrigin = new URL(params.mcpUrl).origin;
+
     const text = [
       `Thank you for purchasing TradeCheck MCP (${tierLabel}).`,
       "",
@@ -75,6 +78,13 @@ export class SmtpWelcomeEmailSender implements WelcomeEmailSender {
       mcpConfigJson,
       "",
       `MCP Endpoint: ${params.mcpUrl}`,
+      "",
+      `Manage Subscription or Cancel in 1 Click: ${publicOrigin}/billing`,
+      `Privacy Policy: ${publicOrigin}/privacy`,
+      `Terms of Service: ${publicOrigin}/terms`,
+      `Refund & Cancellation Policy: ${publicOrigin}/refunds`,
+      "",
+      CORPORATE_DISCLOSURE,
     ].join("\n");
 
     await this.transporter.sendMail({

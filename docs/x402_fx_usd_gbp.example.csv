@@ -1,0 +1,3 @@
+date_utc,usd_to_gbp,source
+# Example official spot FX rates (replace/append real HMRC monthly or Bank of England daily spot USD->GBP rates):
+# 2026-12-16,0.787402,HMRC_OFFICIAL_RATE

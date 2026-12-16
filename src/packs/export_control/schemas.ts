@@ -97,7 +97,10 @@ export const ExportControlLookupOutputSchema = z
     totalMatched: z.number().int().nonnegative(),
     entries: z.array(ExportControlDecodedEntrySchema),
     statutoryFramework: z.string(),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -166,7 +169,9 @@ export const ExportControlScreenFieldsSchema = z
 export type ExportControlScreenFields = z.infer<typeof ExportControlScreenFieldsSchema>;
 
 export const ExportControlScreenOutputSchema = ExportControlScreenFieldsSchema.extend({
+  snapshotBuiltAtUtc: z.string(),
   snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  attributionNotice: z.string(),
 }).strict();
 
 export type ExportControlScreenOutput = z.infer<typeof ExportControlScreenOutputSchema>;
@@ -208,7 +213,9 @@ export const ExportControlBatchScreenOutputSchema = z
       .strict(),
     results: z.array(ExportControlBatchScreenItemResultSchema),
     legalNotice: z.string(),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    attributionNotice: z.string(),
   })
   .strict();
 

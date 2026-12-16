@@ -104,7 +104,10 @@ export const GpdoVerdictOutputSchema = z
     breaches: z.array(GpdoBreachSchema),
     allowancesRemaining: z.record(z.string(), z.number()),
     statutoryBasis: z.literal("SI 2015/596 (as amended)"),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 

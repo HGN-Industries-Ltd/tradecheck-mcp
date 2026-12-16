@@ -1,3 +1,4 @@
+import { OGL_V3_ATTRIBUTIONS, buildSnapshotAccuracyNotice } from "../../compliance/attributions.js";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import type {
   CbamBatchCheckInput,
@@ -46,7 +47,11 @@ export function checkCbamScope(
       euEmissionsScope: null,
       statutorySource: OUT_OF_SCOPE_SOURCE,
       effectiveFrom: null,
+      ukCbamCommencementDate: "2027-01-01",
+      snapshotBuiltAtUtc: meta.builtAtUtc,
       snapshotSha256: meta.sqliteSha256,
+      complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM rules"),
+      attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
     };
   }
 
@@ -71,7 +76,11 @@ export function checkCbamScope(
     euEmissionsScope: rule.euEmissionsScope,
     statutorySource: rule.statutorySource,
     effectiveFrom: rule.effectiveFrom,
+    ukCbamCommencementDate: "2027-01-01",
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM rules"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
   };
 }
 
@@ -104,7 +113,11 @@ export function estimateCbamEmissions(
       pricingNote: `CN ${cnCode} is outside ${input.regime} CBAM scope; no CBAM emissions liability applies.`,
       statutorySource: rule?.statutorySource ?? OUT_OF_SCOPE_SOURCE,
       effectiveFrom: rule?.effectiveFrom ?? null,
+      ukCbamCommencementDate: "2027-01-01",
+      snapshotBuiltAtUtc: meta.builtAtUtc,
       snapshotSha256: meta.sqliteSha256,
+      complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM emissions estimation"),
+      attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
     };
   }
 
@@ -142,7 +155,11 @@ export function estimateCbamEmissions(
         "No statutory default emissions factor applies to this regime/CN combination; supply actualEmissionsTco2ePerTonne from verified installation data.",
       statutorySource: rule.statutorySource,
       effectiveFrom: rule.effectiveFrom,
+      ukCbamCommencementDate: "2027-01-01",
+      snapshotBuiltAtUtc: meta.builtAtUtc,
       snapshotSha256: meta.sqliteSha256,
+      complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM emissions estimation"),
+      attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
     };
   }
 
@@ -189,7 +206,11 @@ export function estimateCbamEmissions(
     pricingNote,
     statutorySource: rule.statutorySource,
     effectiveFrom: rule.effectiveFrom,
+    ukCbamCommencementDate: "2027-01-01",
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM emissions estimation"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
   };
 }
 
@@ -280,6 +301,10 @@ export function checkCbamBatch(
     totalEmbeddedTco2e,
     ukRegistrationThresholdGbp: UK_CBAM_REGISTRATION_THRESHOLD_GBP,
     results,
+    ukCbamCommencementDate: "2027-01-01",
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU CBAM batch scope"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
   };
 }

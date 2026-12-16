@@ -36,7 +36,10 @@ export const ValidateOpenApiOutputSchema = z
     errorCount: z.number().int().nonnegative(),
     warningCount: z.number().int().nonnegative(),
     issues: z.array(ValidationIssueSchema).max(MAX_VALIDATION_ISSUES),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -59,6 +62,14 @@ export const ValidateFhirUkCoreInputSchema = z
     profile: FhirUkCoreProfileSchema.default("UKCore-Patient").describe(
       "Target NHS England UK Core or base FHIR R4 profile to enforce ('UKCore-Patient', 'UKCore-Organization', 'UKCore-Practitioner', or 'FHIR-R4-Base')."
     ),
+    deploymentTerritoryIso2: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{2}$/, "deploymentTerritoryIso2 must be a 2-letter ISO 3166-1 alpha-2 territory code.")
+      .default("GB")
+      .describe(
+        "SNOMED International Member Territory ISO 3166-1 alpha-2 code (default 'GB'). Non-Member Territories require direct SNOMED International MLDS Affiliate licensing."
+      ),
   })
   .strict();
 
@@ -69,9 +80,14 @@ export const ValidateFhirUkCoreOutputSchema = z
     valid: z.boolean(),
     resourceType: z.string().nullable(),
     profile: FhirUkCoreProfileSchema,
+    deploymentTerritoryIso2: z.string().regex(/^[A-Z]{2}$/),
+    snomedMemberTerritoryVerified: z.literal(true),
     issues: z.array(ValidationIssueSchema).max(MAX_VALIDATION_ISSUES),
     checksExecuted: z.array(z.string()),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 

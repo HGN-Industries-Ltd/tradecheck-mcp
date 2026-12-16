@@ -37,8 +37,14 @@ export const TariffLookupOutputSchema = z
     vatRatePct: z.number().nullable(),
     preferentialRates: z.record(z.string(), z.number()),
     applicableRemedies: z.array(TariffRemedySchema),
+    validityEndDate: z.string().nullable(),
+    coverageTier: z.literal("preview_sample"),
     snapshotVersion: z.string(),
     sourceTimestampUtc: z.string(),
+    snapshotBuiltAtUtc: z.string(),
+    snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -105,7 +111,11 @@ export const FreightLandedCostOutputSchema = z
     totalLandedCost: z.number(),
     deMinimisApplied: z.boolean(),
     appliedRules: z.array(z.string()),
-    snapshotSha256: z.string(),
+    coverageTier: z.literal("preview_sample"),
+    snapshotBuiltAtUtc: z.string(),
+    snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -155,8 +165,13 @@ export const TariffLookupBatchOutputSchema = z
     foundCount: z.number().int().nonnegative(),
     notFoundCount: z.number().int().nonnegative(),
     results: z.array(TariffLookupBatchItemResultSchema),
+    coverageTier: z.literal("preview_sample"),
     snapshotVersion: z.string(),
     sourceTimestampUtc: z.string(),
+    snapshotBuiltAtUtc: z.string(),
+    snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -201,8 +216,13 @@ export const FreightLandedCostBatchOutputSchema = z
     succeededCount: z.number().int().nonnegative(),
     failedCount: z.number().int().nonnegative(),
     results: z.array(FreightLandedCostBatchItemResultSchema),
+    coverageTier: z.literal("preview_sample"),
     snapshotVersion: z.string(),
     sourceTimestampUtc: z.string(),
+    snapshotBuiltAtUtc: z.string(),
+    snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 

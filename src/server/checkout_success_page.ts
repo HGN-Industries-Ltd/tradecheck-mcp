@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ApiKeyTier, RevealCheckoutKeyResult } from "../payments/api_key_store.js";
+import { renderSiteFooter } from "./site_chrome.js";
 
 export const CHECKOUT_SUCCESS_CSS = `
 :root {
@@ -308,9 +309,11 @@ export function renderCheckoutSuccessPage(params: {
       ${bodyContent}
       <div class="actions">
         <a class="btn btn-primary" href="/">Back to TradeCheck MCP</a>
+        <a class="btn" href="/billing">Manage Billing / Cancel in 1 Click</a>
         <a class="btn" href="/llms.txt">View /llms.txt</a>
       </div>
     </main>
+    ${renderSiteFooter()}
   </div>
 </body>
 </html>

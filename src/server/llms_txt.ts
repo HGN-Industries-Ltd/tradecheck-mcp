@@ -1,4 +1,13 @@
 import { z, type ZodType } from "zod";
+import {
+  CORPORATE_DISCLOSURE,
+  CUSTOMS_NON_BROKER_NOTICE,
+  FATF_CITATION,
+  FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+  FCRA_NON_CRA_NOTICE,
+  OGL_V3_ATTRIBUTIONS,
+  SNOMED_NON_CLINICAL_NOTICE,
+} from "../compliance/attributions.js";
 import type { AppConfig } from "../config.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
@@ -54,7 +63,7 @@ export function renderLlmsTxt(
     "> Operated by HGN Industries Ltd (Registered in Scotland, Company No. SC910709). 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.",
     "",
     "## Service Metadata",
-    `- **Operator:** HGN Industries Ltd (Scotland, SC910709) — Office 857, 18 Young Street, Unit LGE, Edinburgh, EH2 4JB, United Kingdom`,
+    `- **Operator:** ${CORPORATE_DISCLOSURE}`,
     `- **Base URL:** ${baseUrl}`,
     `- **Region:** ${config.GCP_REGION}`,
     `- **Active Packs:** ${config.ACTIVE_PACKS.join(", ")}`,
@@ -75,10 +84,21 @@ export function renderLlmsTxt(
     `- \`GET ${baseUrl}/terms\` — Terms of Service, plan metering & governing law (Scots law)`,
     `- \`GET ${baseUrl}/refunds\` — Refund, cancellation & zero-billing precheck policy`,
     `- \`GET ${baseUrl}/support\` — Support hours, API key recovery & live status diagnostics`,
+    `- \`GET ${baseUrl}/checkout\` — Pre-checkout B2B attestation gate for Pro Monthly & Credit Pack`,
+    `- \`GET ${baseUrl}/billing\` — 1-click online subscription management & Stripe Customer Portal cancellation`,
+    `- \`GET ${baseUrl}/.well-known/oauth-protected-resource\` — RFC 9728 OAuth 2.1 Protected Resource Metadata (MCP 2026-07-28 spec)`,
     `- \`GET ${baseUrl}/health\` — Unauthenticated liveness & snapshot checksum metadata`,
     `- \`GET ${baseUrl}/ready\` — Unauthenticated readiness check (returns 503 while draining)`,
     `- \`GET ${baseUrl}/llms.txt\` — Machine-readable discovery manifest (Stripe Directory & agent hosts)`,
     `- \`POST ${baseUrl}/mcp\` — Streamable HTTP MCP transport (\`initialize\`, \`ping\`, \`tools/list\` are free; \`tools/call\` is payment-gated via HTTP 402)`,
+    "",
+    "## Regulatory Boundaries & Open Data Attributions",
+    `- **US 19 U.S.C. § 1641 (Customs-Business Boundary):** ${CUSTOMS_NON_BROKER_NOTICE}`,
+    `- **US FCRA (15 U.S.C. § 1681):** ${FCRA_NON_CRA_NOTICE}`,
+    `- **NHS FHIR & SNOMED CT Licensing:** ${SNOMED_NON_CLINICAL_NOTICE} ${OGL_V3_ATTRIBUTIONS.nhsEngland}`,
+    `- **UK Public Sector Data (OGL v3.0):** ${OGL_V3_ATTRIBUTIONS.hmrc} ${OGL_V3_ATTRIBUTIONS.fcdo} ${OGL_V3_ATTRIBUTIONS.companiesHouse} ${OGL_V3_ATTRIBUTIONS.gpdo}`,
+    `- **FATF Attribution (CC BY 4.0):** ${FATF_CITATION}. ${FATF_VERBATIM_ADAPTATION_DISCLAIMER}`,
+    `- **Zero Cookies & DUAA 2025:** Zero cookies/trackers; DUAA 2025 30-day complaints procedure & stop-the-clock DSAR workflow published at ${baseUrl}/privacy.`,
     "",
     "## Payment Rails (HTTP 402 on `tools/call`)",
   ];

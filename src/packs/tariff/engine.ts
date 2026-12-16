@@ -1,4 +1,9 @@
 import {
+  CUSTOMS_NON_BROKER_NOTICE,
+  OGL_V3_ATTRIBUTIONS,
+  buildSnapshotAccuracyNotice,
+} from "../../compliance/attributions.js";
+import {
   SnapshotMissError,
   type ReadOnlySnapshotStore,
   type UsHtsRecord,
@@ -106,8 +111,14 @@ export function lookupTariff(
       vatRatePct: commodity.vatRatePct,
       preferentialRates: { ...commodity.preferentialRates },
       applicableRemedies: [],
+      validityEndDate: commodity.validityEndDate,
+      coverageTier: "preview_sample",
       snapshotVersion: meta.schemaVersion,
       sourceTimestampUtc: meta.builtAtUtc,
+      snapshotBuiltAtUtc: meta.builtAtUtc,
+      snapshotSha256: meta.sqliteSha256,
+      complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK Tariff preview sample dataset")}`,
+      attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
     };
   }
 
@@ -123,8 +134,14 @@ export function lookupTariff(
     vatRatePct: null,
     preferentialRates: { ...commodity.specialRates },
     applicableRemedies,
+    validityEndDate: null,
+    coverageTier: "preview_sample",
     snapshotVersion: meta.schemaVersion,
     sourceTimestampUtc: meta.builtAtUtc,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "USITC HTS preview sample dataset")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.usitc,
   };
 }
 
@@ -155,6 +172,7 @@ export function calculateFreightLandedCost(
       store,
       input,
       meta.sqliteSha256,
+      meta.builtAtUtc,
       customsValueMinor,
       freightMinor,
       insuranceMinor,
@@ -167,6 +185,7 @@ export function calculateFreightLandedCost(
     store,
     input,
     meta.sqliteSha256,
+    meta.builtAtUtc,
     customsValueMinor,
     freightMinor,
     insuranceMinor,
@@ -179,6 +198,7 @@ function calculateGbLandedCost(
   store: ReadOnlySnapshotStore,
   input: FreightLandedCostInput,
   snapshotSha256: string,
+  builtAtUtc: string,
   customsValueMinor: number,
   freightMinor: number,
   insuranceMinor: number,
@@ -243,7 +263,11 @@ function calculateGbLandedCost(
     totalLandedCost: fromMinorUnits(totalLandedCostMinor),
     deMinimisApplied,
     appliedRules,
+    coverageTier: "preview_sample",
+    snapshotBuiltAtUtc: builtAtUtc,
     snapshotSha256,
+    complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(snapshotSha256, builtAtUtc, "UK landed cost preview sample dataset")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.hmrc,
   };
 }
 
@@ -251,6 +275,7 @@ function calculateUsLandedCost(
   store: ReadOnlySnapshotStore,
   input: FreightLandedCostInput,
   snapshotSha256: string,
+  builtAtUtc: string,
   customsValueMinor: number,
   freightMinor: number,
   insuranceMinor: number,
@@ -326,7 +351,11 @@ function calculateUsLandedCost(
     totalLandedCost: fromMinorUnits(totalLandedCostMinor),
     deMinimisApplied: false,
     appliedRules,
+    coverageTier: "preview_sample",
+    snapshotBuiltAtUtc: builtAtUtc,
     snapshotSha256,
+    complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(snapshotSha256, builtAtUtc, "US landed cost preview sample dataset")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.usitc,
   };
 }
 
@@ -383,8 +412,13 @@ export function lookupTariffBatch(
     foundCount,
     notFoundCount,
     results,
+    coverageTier: "preview_sample",
     snapshotVersion: meta.schemaVersion,
     sourceTimestampUtc: meta.builtAtUtc,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK/US Tariff batch preview sample dataset")}`,
+    attributionNotice: `${OGL_V3_ATTRIBUTIONS.hmrc} ${OGL_V3_ATTRIBUTIONS.usitc}`,
   };
 }
 
@@ -418,7 +452,12 @@ export function calculateFreightLandedCostBatch(
     succeededCount,
     failedCount,
     results,
+    coverageTier: "preview_sample",
     snapshotVersion: meta.schemaVersion,
     sourceTimestampUtc: meta.builtAtUtc,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${CUSTOMS_NON_BROKER_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK/US landed cost batch preview sample dataset")}`,
+    attributionNotice: `${OGL_V3_ATTRIBUTIONS.hmrc} ${OGL_V3_ATTRIBUTIONS.usitc}`,
   };
 }

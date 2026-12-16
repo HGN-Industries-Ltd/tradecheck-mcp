@@ -26,6 +26,9 @@ from .snapshot_builder import (
     normalize_entity_text,
 )
 
+UK_CBAM_STATUTORY_COMMENCEMENT_DATE = "2027-01-01"
+_UK_SUSPENSION_MEASURE_TYPES = frozenset({"112", "115", "117", "119"})
+
 UK_TRADE_TARIFF_URL_TEMPLATE = "https://www.trade-tariff.service.gov.uk/api/v2/commodities/{code}"
 USITC_HTS_URL_TEMPLATE = "https://hts.usitc.gov/reststop/search?keyword={code}"
 UK_FCDO_SANCTIONS_URL = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.csv"
@@ -466,6 +469,7 @@ def fetch_uk_trade_tariff(
         third_country_duty: float | None = None
         vat_rate: float | None = None
         preferential_rates: dict[str, float] = {}
+        suspension_end_dates: list[str] = []
 
         duty_expr_by_id: dict[str, dict[str, Any]] = {}
         geo_area_by_id: dict[str, str] = {}
@@ -514,6 +518,11 @@ def fetch_uk_trade_tariff(
             if not isinstance(mt_data, dict) or not isinstance(de_data, dict):
                 continue
             mt_id = str(mt_data.get("id", ""))
+            measure_attrs = item.get("attributes")
+            if mt_id in _UK_SUSPENSION_MEASURE_TYPES and isinstance(measure_attrs, dict):
+                raw_suspension_end = measure_attrs.get("validity_end_date")
+                if raw_suspension_end:
+                    suspension_end_dates.append(str(raw_suspension_end)[:10])
             de_attrs = duty_expr_by_id.get(str(de_data.get("id", "")))
             if not de_attrs:
                 continue
@@ -585,6 +594,11 @@ def fetch_uk_trade_tariff(
             )
 
         effective_from = str(attributes.get("validity_start_date") or "2026-01-01")[:10]
+        raw_commodity_end = attributes.get("validity_end_date")
+        candidate_ends = [*suspension_end_dates]
+        if raw_commodity_end:
+            candidate_ends.append(str(raw_commodity_end)[:10])
+        validity_end_date = min(candidate_ends) if candidate_ends else None
         supplementary_unit = attributes.get("supplementary_unit")
         rows.append(
             (
@@ -596,6 +610,7 @@ def fetch_uk_trade_tariff(
                 json.dumps(preferential_rates, sort_keys=True),
                 str(supplementary_unit).strip() if supplementary_unit else None,
                 effective_from,
+                validity_end_date,
             )
         )
 

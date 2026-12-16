@@ -463,18 +463,11 @@ export function escapeHtml(value: string): string {
 }
 
 export function safeExternalHref(rawUrl: string | undefined): string | null {
-  if (!rawUrl) {
+  if (!rawUrl || !URL.canParse(rawUrl)) {
     return null;
   }
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  const parsed = new URL(rawUrl);
+  return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
 }
 
 export function buildCursorInstallHref(config: AppConfig): string {
@@ -521,7 +514,7 @@ export function renderLandingPage(
       ? `<br>Tempo stablecoins from $0.01 USD: <code>${escapeHtml(config.STRIPE_TEMPO_DEPOSIT_ADDRESS)}</code>`
       : "";
     const checkoutNote = checkoutHref
-      ? ` Browser requests redirect to <a href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Stripe Checkout</a>.`
+      ? ` Browser requests route to <a href="/checkout?plan=pro_monthly">Stripe Checkout (B2B gate)</a> (<code>${escapeHtml(checkoutHref)}</code>).`
       : "";
     railItems.push(
       `<li class="card"><div class="rail-title">Stripe Machine Payments Protocol (MPP)</div><div class="rail-detail">Profile <code>${escapeHtml(config.STRIPE_PROFILE_ID)}</code> ($${STRIPE_MPP_MIN_AMOUNT_USD.toFixed(2)} USD minimum per card charge; use bulk tools at $0.75&ndash;$1.00 for $0.03&ndash;$0.05/item card economics).${checkoutNote}${tempoNote}</div></li>`
@@ -531,16 +524,18 @@ export function renderLandingPage(
     const checkoutLinks: string[] = [];
     if (checkoutHref) {
       checkoutLinks.push(
-        `<a href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">$29/mo Pro (1,500 calls/mo)</a>`
+        `<a href="/checkout?plan=pro_monthly">$29/mo Pro (1,500 calls/mo)</a> (<code>${escapeHtml(checkoutHref)}</code>)`
       );
     }
     if (creditPackHref) {
       checkoutLinks.push(
-        `<a href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">$10 Credit Pack (250 calls)</a>`
+        `<a href="/checkout?plan=credit_pack">$10 Credit Pack (250 calls)</a> (<code>${escapeHtml(creditPackHref)}</code>)`
       );
     }
     const linksNote =
-      checkoutLinks.length > 0 ? ` Instant key checkout: ${checkoutLinks.join(" &middot; ")}.` : "";
+      checkoutLinks.length > 0
+        ? ` Instant key checkout: ${checkoutLinks.join(" &middot; ")} &middot; <a href="/billing">Manage / Cancel in 1 click</a>.`
+        : "";
     railItems.push(
       `<li class="card"><div class="rail-title">Bearer API Key (Auto-Provisioned)</div><div class="rail-detail">Send <code>Authorization: Bearer pmcp_live_...</code> (1 call per single tool, 10 calls per bulk/batch tool).${linksNote}</div></li>`
     );
@@ -559,12 +554,12 @@ export function renderLandingPage(
   }
   if (creditPackHref) {
     pricingCards.push(
-      `<div class="card tier-card"><div class="rail-title">Credit Pack</div><div class="tier-price">$10 <span class="rail-detail">one-time</span></div><div class="rail-detail">250 paid calls via instant <code>pmcp_live_</code> Bearer key. Zero-billing precheck on missed lookups.</div><div class="actions"><a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a></div></div>`
+      `<div class="card tier-card"><div class="rail-title">Credit Pack</div><div class="tier-price">$10 <span class="rail-detail">one-time</span></div><div class="rail-detail">250 paid calls via instant <code>pmcp_live_</code> Bearer key. B2B use only; zero-billing precheck on missed lookups.</div><div class="actions"><a class="btn" href="/checkout?plan=credit_pack">Credit Pack $10 (250 calls)</a></div></div>`
     );
   }
   if (checkoutHref) {
     pricingCards.push(
-      `<div class="card tier-card is-featured"><div class="rail-title">Pro Monthly</div><div class="tier-price">$29/mo</div><div class="rail-detail">1,500 paid calls/month including 25-item batch tools. Cancel anytime from billing email.</div><div class="actions"><a class="btn btn-primary" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a></div></div>`
+      `<div class="card tier-card is-featured"><div class="rail-title">Pro Monthly</div><div class="tier-price">$29/mo</div><div class="rail-detail">1,500 paid calls/month including 25-item batch tools. Business-to-business (B2B) use only. <a href="/billing">Cancel or manage online in 1 click</a> via Stripe Customer Portal.</div><div class="actions"><a class="btn btn-primary" href="/checkout?plan=pro_monthly">Pro $29/mo (1,500 calls)</a></div></div>`
     );
   }
   const pricingSection =

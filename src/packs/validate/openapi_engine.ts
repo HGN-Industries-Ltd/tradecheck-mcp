@@ -5,6 +5,7 @@ import Ajv2020Import, {
   type ValidateFunction,
 } from "ajv/dist/2020.js";
 import addFormatsImport, { type FormatsPlugin } from "ajv-formats";
+import { OGL_V3_ATTRIBUTIONS, buildSnapshotAccuracyNotice } from "../../compliance/attributions.js";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import {
   MAX_POINTER_LENGTH,
@@ -344,6 +345,7 @@ export class OpenApi31ValidatorEngine {
   }
 
   validate(input: ValidateOpenApiInput): ValidateOpenApiOutput {
+    const meta = this.store.getMetadata();
     const { validateSchema, snapshotSha256 } = this.getCompiledValidator();
     const document = input.document;
     const collector = createIssueCollector();
@@ -491,7 +493,10 @@ export class OpenApi31ValidatorEngine {
       errorCount,
       warningCount,
       issues,
+      snapshotBuiltAtUtc: meta.builtAtUtc,
       snapshotSha256,
+      complianceNotice: buildSnapshotAccuracyNotice(snapshotSha256, meta.builtAtUtc, "OpenAPI 3.1.0 validation rule pack"),
+      attributionNotice: OGL_V3_ATTRIBUTIONS.openapi,
     });
   }
 

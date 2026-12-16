@@ -1,3 +1,4 @@
+import { CORPORATE_DISCLOSURE } from "../compliance/attributions.js";
 import { LANDING_PAGE_CSP, LANDING_PAGE_CSS } from "./landing_page.js";
 import { COMPANY_INFO, renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
@@ -10,7 +11,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — TradeCheck MCP by ${COMPANY_INFO.legalName}</title>
-  <meta name="description" content="UK GDPR Privacy Policy and zero-PII data handling notice for TradeCheck MCP, operated by ${COMPANY_INFO.legalName} (${COMPANY_INFO.companyNumber}).">
+  <meta name="description" content="UK GDPR & DUAA 2025 Privacy Policy, verified transatlantic subprocessors, zero-tracking notice, and data protection complaints procedure for TradeCheck MCP (${CORPORATE_DISCLOSURE}).">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${PRIVACY_PAGE_CSS}</style>
@@ -20,9 +21,9 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
   <div class="wrap">
     ${renderTopNav("/privacy")}
     <header>
-      <div class="eyebrow">${COMPANY_INFO.legalName} &middot; UK GDPR Notice</div>
+      <div class="eyebrow">${COMPANY_INFO.legalName} &middot; UK GDPR &amp; DUAA 2025 Notice</div>
       <h1>TradeCheck MCP Privacy Policy</h1>
-      <p class="lead">Effective 8 December 2026 &middot; Operated by ${COMPANY_INFO.legalName} (${COMPANY_INFO.registrationPlace}, Company No. ${COMPANY_INFO.companyNumber}) for <code>https://mcp.hgn.industries</code>.</p>
+      <p class="lead">Effective 16 December 2026 &middot; Controller: ${CORPORATE_DISCLOSURE} for <code>https://mcp.hgn.industries</code>.</p>
     </header>
 
     <main id="main">
@@ -52,15 +53,15 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
       </section>
 
       <section class="legal-section">
-        <h2>4. Subprocessors, International Transfers &amp; Cookies</h2>
+        <h2>4. Subprocessors, International Transfers &amp; Zero Cookies</h2>
         <ul>
-          <li><strong>Google Cloud Platform (<code>europe-west2</code>, London, UK):</strong> Hosts stateless Cloud Run compute, Firestore key/quota records, and verified SQLite snapshots. HTTP access logs (method, path, status code, latency) are processed for operational security.</li>
-          <li><strong>Cloudflare Edge:</strong> Global TLS termination, DDoS mitigation, and reverse proxy routing.</li>
-          <li><strong>Stripe:</strong> Processes card payments, subscription billing, refunds, and Machine Payments Protocol (MPP) settlements.</li>
-          <li><strong>Transactional Email Relay (SMTP):</strong> Delivers one-time API key onboarding emails to the billing address provided at Stripe Checkout.</li>
+          <li><strong>Google Cloud Platform (<code>europe-west2</code>, London, UK / Google LLC):</strong> Hosts stateless Cloud Run compute, Firestore key/quota records, Cloud Logging security telemetry, and verified SQLite snapshots. Executed Google Cloud DPA; active EU-US Data Privacy Framework (DPF) + UK Extension certification (verified Dec 2026).</li>
+          <li><strong>Cloudflare, Inc.:</strong> Global TLS termination, DDoS mitigation, and reverse proxy edge routing. Executed Cloudflare DPA; active EU-US DPF + UK Extension certification (verified Dec 2026).</li>
+          <li><strong>Stripe, Inc. / Stripe Payments UK Ltd:</strong> Processes B2B card payments, subscription billing, 1-click Stripe Customer Portal management, refunds, and Machine Payments Protocol (MPP) settlements. Executed Stripe DPA; active EU-US DPF + UK Extension certification (verified Dec 2026).</li>
+          <li><strong>Resend (Transactional SMTP Relay):</strong> Delivers one-time API key onboarding emails to the billing address provided at Stripe Checkout. Executed Resend DPA; active EU-US DPF + UK Extension certification (verified Dec 2026).</li>
           <li><strong>On-Chain Public Networks (Opt-In x402 Only):</strong> Wallet addresses and USDC settlement transactions broadcast to Base Mainnet by third-party agents are inherently public on the blockchain ledger.</li>
-          <li><strong>International Transfers:</strong> Where personal data is processed outside the UK (including US subprocessor infrastructure operated by Stripe or Cloudflare), transfers rely on UK adequacy regulations (including the UK Extension to the EU-US Data Privacy Framework / UK-US Data Bridge), Standard Contractual Clauses with the UK International Data Transfer Addendum (<strong>IDTA</strong>), or equivalent statutory safeguards under UK GDPR Art. 46.</li>
-          <li><strong>No Advertising or Tracking Cookies:</strong> TradeCheck MCP sets zero advertising cookies, analytics trackers, or third-party browser scripts.</li>
+          <li><strong>International Transfers &amp; UK Adequacy:</strong> Primary compute and persistence operate in London (<code>europe-west2</code>). Flows from the EEA to the UK rely on the European Commission <strong>EU-to-UK adequacy</strong> decision (valid through December 2031). Where US subprocessor transfers occur under the UK Data (Use and Access) Act 2025 (<strong>DUAA 2025</strong>) / UK GDPR, transfers rely on active EU-US <strong>Data Privacy Framework</strong> + UK Extension certifications, supplemented by our documented UK <strong>data protection test</strong> transfer risk assessment and dual-regime 2021 EU Standard Contractual Clauses + UK International Data Transfer Addendum (<strong>IDTA</strong>).</li>
+          <li><strong>Zero Non-Essential Cookies or Trackers (PECR Compliant):</strong> TradeCheck MCP sets zero cookies (essential or non-essential), zero advertising tags, zero analytics beacons, and zero third-party browser scripts or remote fonts.</li>
         </ul>
       </section>
 
@@ -70,15 +71,23 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
           <li><strong>Free Sandbox Quota Hashes:</strong> Automatically expire and are purged within 48 hours of each UTC day window.</li>
           <li><strong>Operational HTTP &amp; Security Logs:</strong> Retained for up to 30 days in GCP Cloud Logging for diagnostics and abuse mitigation.</li>
           <li><strong>Bearer API Key Records &amp; Billing Emails:</strong> Retained while the key/subscription remains active; deleted or anonymised within 30 days of a verified erasure or account closure request (except hashed revocation records required to block revoked credentials).</li>
-          <li><strong>Accounting, VAT &amp; Stripe Billing Records:</strong> Retained for <strong>6 years</strong> from the end of the relevant financial year as required by HMRC and the UK Companies Act 2006.</li>
+          <li><strong>Accounting, VAT, x402 GBP &amp; Stripe Billing Records:</strong> Retained for <strong>6 years</strong> from the end of the relevant financial year as required by HMRC and the UK Companies Act 2006.</li>
         </ul>
       </section>
 
       <section class="legal-section">
-        <h2>6. Your UK GDPR Rights, ICO Complaints &amp; B2B DPA</h2>
-        <p>Under the UK GDPR and the Data Protection Act 2018, you have the right to request access, rectification, erasure, restriction of processing, data portability, and to object to processing based on legitimate interests. Submit requests to <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a>.</p>
-        <p>You also have the right to lodge a complaint with the UK supervisory authority, the <strong>Information Commissioner&apos;s Office (ICO)</strong>, at <a href="https://ico.org.uk" rel="noopener noreferrer">https://ico.org.uk</a> (Tel: 0303 123 1113).</p>
+        <h2>6. Your Rights, DUAA Stop-the-Clock DSARs &amp; Data Protection Complaints Procedure</h2>
+        <p>Under the UK GDPR, Data Protection Act 2018, and Data (Use and Access) Act 2025 (<strong>DUAA 2025</strong>), you have the right to request access, rectification, erasure, restriction of processing, data portability, and to object to processing based on legitimate interests. Submit Data Subject Access Requests (DSARs) to <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a>.</p>
+        <p><strong>DUAA 2025 Stop-the-Clock DSAR Process:</strong> We respond within one calendar month of receiving a valid request; under DUAA 2025 rules, the statutory response clock pauses (<strong>stop-the-clock</strong>) while we await reasonable identity verification or clarification of a broad request.</p>
+        <p><strong>Mandatory Data Protection Complaints Procedure (Post-19 June 2026):</strong> If you are dissatisfied with how we handle personal data, please raise a complaint with us first by emailing <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a> or writing to our registered office (${CORPORATE_DISCLOSURE}). We will <strong>acknowledge your complaint within 30 days</strong>, investigate promptly without undue delay, keep you informed of progress, and notify you of the outcome in writing.</p>
+        <p>If your complaint remains unresolved, you have the right to lodge a complaint with the UK supervisory authority: <strong>Information Commissioner&apos;s Office, 4th Floor, No.3 Circle Square, 5 Hawkshaw Street, Manchester, M1 7BL, United Kingdom</strong> &middot; Tel: <code>0303 123 1113</code> &middot; Online: <a href="https://ico.org.uk/make-a-complaint/" rel="noopener noreferrer">https://ico.org.uk/make-a-complaint/</a> (<a href="https://ico.org.uk" rel="noopener noreferrer">https://ico.org.uk</a>).</p>
         <p>Enterprise and B2B customers requiring a signed UK GDPR Article 28 <strong>Data Processing Addendum (DPA)</strong> can request one from <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a>.</p>
+      </section>
+
+      <section class="legal-section">
+        <h2>7. EU GDPR Article 27 Representative &amp; Record of Processing Activities (Article 30)</h2>
+        <p>HGN Industries Ltd is established in Edinburgh, United Kingdom, and offers TradeCheck MCP strictly for business-to-business API integration without actively targeting EU consumers or establishing an EU monitoring branch. Written appointment of an EU GDPR <strong>Article 27</strong> Representative is <strong>pending</strong> and will be published here prior to any active commercial targeting of EU-resident individuals.</p>
+        <p>All TradeCheck MCP personal data flows are documented in HGN Industries Ltd&apos;s statutory UK GDPR <strong>Article 30</strong> Record of Processing Activities (RoPA).</p>
       </section>
     </main>
 

@@ -45,6 +45,7 @@ export interface UkTariffRecord {
   readonly preferentialRates: Readonly<Record<string, number>>;
   readonly supplementaryUnit: string | null;
   readonly effectiveFrom: string;
+  readonly validityEndDate: string | null;
 }
 
 export interface UsHtsRecord {
@@ -284,6 +285,13 @@ function loadVerifiedDatabase(
   }
 }
 
+function detectUkValidityEndDateColumn(db: DatabaseSyncType): boolean {
+  const columns = db.prepare("PRAGMA table_info(uk_tariff_commodities)").all() as ReadonlyArray<
+    Record<string, unknown>
+  >;
+  return columns.some((col) => col["name"] === "validity_end_date");
+}
+
 export class ReadOnlySnapshotStore {
   private db: DatabaseSyncType;
   private manifest: SnapshotManifest;
@@ -291,10 +299,12 @@ export class ReadOnlySnapshotStore {
     readonly snapshotSha256: string;
     readonly entries: readonly SanctionsEntryRecord[];
   } | null = null;
+  private hasUkValidityEndDateColumn: boolean;
 
   private constructor(db: DatabaseSyncType, manifest: SnapshotManifest) {
     this.db = db;
     this.manifest = manifest;
+    this.hasUkValidityEndDateColumn = detectUkValidityEndDateColumn(db);
   }
 
   static open(sqlitePath: string, manifestPath: string): ReadOnlySnapshotStore {
@@ -308,11 +318,19 @@ export class ReadOnlySnapshotStore {
     this.db = next.db;
     this.manifest = next.manifest;
     this.sanctionsCache = null;
+    this.hasUkValidityEndDateColumn = detectUkValidityEndDateColumn(next.db);
     previous.close();
   }
 
   getMetadata(): SnapshotManifest {
     return this.manifest;
+  }
+
+  getSnapshotMetaValue(key: string): string | null {
+    const row = this.db
+      .prepare("SELECT value FROM snapshot_meta WHERE key = ?")
+      .get(key) as Record<string, unknown> | undefined;
+    return row?.["value"] !== undefined && row["value"] !== null ? String(row["value"]) : null;
   }
 
   close(): void {
@@ -322,10 +340,14 @@ export class ReadOnlySnapshotStore {
 
   getUkCommodity(rawCode: string): UkTariffRecord {
     const normalized = rawCode.replace(/\./g, "").trim();
+    const selectClause = this.hasUkValidityEndDateColumn
+      ? `code, description, third_country_duty_pct, vat_rate_pct,
+                preferential_rates_json, supplementary_unit, effective_from, validity_end_date`
+      : `code, description, third_country_duty_pct, vat_rate_pct,
+                preferential_rates_json, supplementary_unit, effective_from`;
     const row = this.db
       .prepare(
-        `SELECT code, description, third_country_duty_pct, vat_rate_pct,
-                preferential_rates_json, supplementary_unit, effective_from
+        `SELECT ${selectClause}
          FROM uk_tariff_commodities
          WHERE code = ?`
       )
@@ -335,6 +357,7 @@ export class ReadOnlySnapshotStore {
       throw new SnapshotMissError("uk_tariff_commodities", normalized);
     }
 
+    const rawValidityEnd = row["validity_end_date"];
     return {
       code: String(row["code"]),
       description: String(row["description"]),
@@ -343,6 +366,8 @@ export class ReadOnlySnapshotStore {
       preferentialRates: NumberMapSchema.parse(JSON.parse(String(row["preferential_rates_json"]))),
       supplementaryUnit: row["supplementary_unit"] === null ? null : String(row["supplementary_unit"]),
       effectiveFrom: String(row["effective_from"]),
+      validityEndDate:
+        rawValidityEnd === undefined || rawValidityEnd === null ? null : String(rawValidityEnd),
     };
   }
 

@@ -43,7 +43,11 @@ export const AmlCountryRiskFieldsSchema = z
 export type AmlCountryRiskFields = z.infer<typeof AmlCountryRiskFieldsSchema>;
 
 export const AmlCountryRiskOutputSchema = AmlCountryRiskFieldsSchema.extend({
+  snapshotBuiltAtUtc: z.string(),
   snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  fatfCitation: z.string(),
+  fatfAdaptationDisclaimer: z.string(),
+  complianceNotice: z.string(),
 }).strict();
 
 export type AmlCountryRiskOutput = z.infer<typeof AmlCountryRiskOutputSchema>;
@@ -92,7 +96,11 @@ export const AmlCorridorScreenOutputSchema = z
     blockedByEmbargo: z.boolean(),
     flaggedJurisdictions: z.array(z.string().regex(/^[A-Z]{2}$/)),
     legs: z.array(AmlCorridorLegSchema),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    fatfCitation: z.string(),
+    fatfAdaptationDisclaimer: z.string(),
+    complianceNotice: z.string(),
   })
   .strict();
 
@@ -137,7 +145,11 @@ export const AmlCountryRiskBatchOutputSchema = z
       .strict(),
     eddRequiredCount: z.number().int().nonnegative(),
     results: z.array(AmlCountryRiskBatchItemResultSchema),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    fatfCitation: z.string(),
+    fatfAdaptationDisclaimer: z.string(),
+    complianceNotice: z.string(),
   })
   .strict();
 

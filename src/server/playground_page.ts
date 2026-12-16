@@ -204,17 +204,19 @@ function renderUpgradeLinks(config: AppConfig): string {
   const checkoutHref = safeExternalHref(config.STRIPE_CHECKOUT_URL);
   const creditPackHref = safeExternalHref(config.STRIPE_CREDIT_PACK_URL);
   const links: string[] = [];
+  const destinations: string[] = [];
   if (checkoutHref) {
-    links.push(
-      `<a class="btn btn-primary" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a>`
-    );
+    links.push(`<a class="btn btn-primary" href="/checkout?plan=pro_monthly">Pro $29/mo (1,500 calls)</a>`);
+    destinations.push(`Pro Checkout: <code>${escapeHtml(checkoutHref)}</code>`);
   }
   if (creditPackHref) {
-    links.push(
-      `<a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a>`
-    );
+    links.push(`<a class="btn" href="/checkout?plan=credit_pack">Credit Pack $10 (250 calls)</a>`);
+    destinations.push(`Credit Pack Checkout: <code>${escapeHtml(creditPackHref)}</code>`);
   }
-  return links.length > 0 ? `<div class="actions">${links.join("")}</div>` : "";
+  if (links.length === 0) {
+    return "";
+  }
+  return `<div class="actions">${links.join("")}</div><p class="rail-detail">B2B attestation gate routes via <a href="/checkout">/checkout</a> (${destinations.join(" &middot; ")}) &middot; <a href="/billing">Cancel online in 1 click</a>.</p>`;
 }
 
 function summarizeResultHighlights(result: unknown): string {
@@ -380,6 +382,7 @@ export function renderPlaygroundPage(options: {
 
       <section aria-labelledby="forms-heading">
         <h2 id="forms-heading">Custom Statutory Checks</h2>
+        <div class="notice"><strong>Regulatory Scope:</strong> HGN Industries Ltd is not a licensed customs broker (<code>19 U.S.C. &sect; 1641</code>) and not a Consumer Reporting Agency (<code>15 U.S.C. &sect; 1681</code>). Tariff and UK entity datasets in this sandbox are preview samples; outputs are strictly informational and bounded to snapshot <code class="mono">${escapeHtml(snapshot.sqliteSha256.slice(0, 16))}...</code> built at ${escapeHtml(snapshot.builtAtUtc)}.</div>
         <div class="tool-grid">
           <div class="card">
             <h3><code>cbam_scope_check</code></h3>

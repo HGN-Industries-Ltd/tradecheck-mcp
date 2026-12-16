@@ -114,9 +114,9 @@ gcloud run deploy paidmcp-api `
 ```
 
 ### 2.3 Optional Per-Pack Subdomain Deployments (Same Container Image)
-Deploy specialized per-pack MCP endpoints (`tariff`, `validate`, `sanctions`, `planning`) for tightest directory discovery ranking:
+Deploy specialized per-pack MCP endpoints across all 7 packs (`tariff`, `validate`, `sanctions`, `planning`, `cbam`, `aml`, `export_control`) for tightest directory discovery ranking:
 ```powershell
-foreach ($pack in @("tariff", "validate", "sanctions", "planning")) {
+foreach ($pack in @("tariff", "validate", "sanctions", "planning", "cbam", "aml", "export_control")) {
   gcloud run deploy "paidmcp-${pack}" `
     --image=$PLANE1_IMAGE `
     --region=$REGION `
@@ -168,9 +168,10 @@ gcloud scheduler jobs create http paidmcp-daily-supervisor `
    - Configure non-custodial Base mainnet EVM wallet address in `X402_RECEIVER_ADDRESS`.
    - Verify Coinbase CDP Facilitator URL (`X402_FACILITATOR_URL`) accepts Base mainnet `eip155:8453` USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`).
    - Run live `$0.03` test call against `tariff_lookup` and confirm settlement tx in `PAYMENT-RESPONSE` and `gs://${PROJECT_ID}-paidmcp-ledger`.
-2. **Stripe UK Entity & Stripe Directory:**
-   - Complete Stripe UK business KYC and enable **Machine Payments Protocol (MPP / Shared Payment Tokens)**.
-   - Create a `$29/mo` Stripe Checkout Payment Link (1,500 calls/mo key provisioning) and set `STRIPE_CHECKOUT_URL`.
+2. **Stripe UK Entity, Billing Portal, B2B Gate & Stripe Directory:**
+   - Complete Stripe UK business KYC and enable **Machine Payments Protocol (MPP / Shared Payment Tokens)** and the hosted **Stripe Customer Portal** (enable subscription cancellation with zero friction and set `STRIPE_BILLING_PORTAL_URL`).
+   - Configure `STRIPE_PRO_PRICE_ID`, `STRIPE_CREDIT_PACK_PRICE_ID`, `STRIPE_CHECKOUT_URL`, and `STRIPE_CREDIT_PACK_URL` so `/checkout` enforces the B2B attestation gate and `/billing` launches 1-click Stripe Customer Portal sessions (`POST /billing/portal`).
+   - Optional MCP OAuth 2.1 (2026-07-28 spec): set `MCP_OAUTH_ISSUER`, `MCP_OAUTH_SCOPES`, and `MCP_OAUTH_JWKS_URI` when an Authorization Server is active; RFC 9728 metadata is served at `GET /.well-known/oauth-protected-resource`.
    - Verify `https://mcp.hgn.industries/llms.txt` publicly advertises `STRIPE_PROFILE_ID`, tool catalog, and prices.
    - Send Stripe Directory listing submission to **`machine-payments@stripe.com`** with `STRIPE_PROFILE_ID`, `https://mcp.hgn.industries/llms.txt`, and `https://mcp.hgn.industries/mcp`.
 3. **Glama ("A" Security Grade):**
@@ -181,3 +182,23 @@ gcloud scheduler jobs create http paidmcp-daily-supervisor `
    - Connect Stripe Connect UK payouts and configure `MCP_MARKETPLACE_API_KEY` + `MCP_MARKETPLACE_VERIFY_URL`.
 5. **Cross-List on Active Agent Directories:**
    - Submit canonical `POST https://mcp.hgn.industries/mcp` and `GET https://mcp.hgn.industries/llms.txt` to **PulseMCP**, **`mcp.so`**, and the **Official MCP Registry** (`registry.modelcontextprotocol.io`). *(Note: Smithery retired its proxy/CLI/accounts on Oct 31, 2026 and now operates solely as a curated non-proxied directory powered by Arcade.dev showing direct MCP URLs.)*
+
+---
+
+## 5. 1 January 2027 UK CBAM & Tariff Code Cutover Procedure (`COMP-TC-28`)
+
+Execute and verify on **1 January 2027 (00:05 UTC+)** after HMRC publishes commencement UK CBAM & 2027 UK Global Online Tariff updates:
+
+```powershell
+# 1. Rebuild & publish verified production SQLite snapshot (captures 2027 commodity/suspension validity_end_date & commencement metadata)
+python -m supervisor.runner
+
+# 2. Verify cutover readiness gate exits 0 (status: CUTOVER_VERIFIED)
+python -m supervisor.cutover_2027 `
+  --sqlite data/paidmcp.sqlite `
+  --manifest data/snapshot_manifest.json `
+  --as-of-date 2027-01-01
+
+# 3. Verify live /health endpoint serves new 2027 snapshotSha256 and builtAtUtc >= 2027-01-01T00:00:00Z
+curl -sS https://mcp.hgn.industries/health
+```

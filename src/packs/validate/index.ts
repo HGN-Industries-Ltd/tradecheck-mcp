@@ -1,4 +1,8 @@
 import type { ZodType } from "zod";
+import {
+  SnomedTerritoryLicenseError,
+  isSnomedMemberTerritory,
+} from "../../compliance/attributions.js";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../../tools/registry.js";
 import { FhirUkCoreValidatorEngine } from "./fhir_ukcore_engine.js";
@@ -38,10 +42,15 @@ export function registerValidatePack(
     name: "validate_fhir_ukcore",
     title: "HL7 FHIR R4 & NHS UK Core Validator",
     description:
-      "Deterministic HL7 FHIR R4 and NHS England UK Core validator checking Mod-11 NHS Numbers, ODS codes, SDS/GMC/NMC practitioner identifiers, and SNOMED CT/dm+d codings.",
+      "Syntactic validation only (not a medical device or clinical decision support tool); restricted to SNOMED International Member Territories under NHS TRUD UKTC Affiliate flow-down terms. Deterministic HL7 FHIR R4 and NHS England UK Core validator checking Mod-11 NHS Numbers, ODS codes, SDS/GMC/NMC practitioner identifiers, and SNOMED CT/dm+d codings.",
     priceUsd: 0.06,
     packId: "validate",
     inputSchema: ValidateFhirUkCoreInputSchema as unknown as ZodType<ValidateFhirUkCoreInput>,
+    precheck: (input) => {
+      if (!isSnomedMemberTerritory(input.deploymentTerritoryIso2)) {
+        throw new SnomedTerritoryLicenseError(input.deploymentTerritoryIso2);
+      }
+    },
     execute: (input) => fhirEngine.validate(input),
   });
 }

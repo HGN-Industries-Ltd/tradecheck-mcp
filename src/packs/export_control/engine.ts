@@ -1,3 +1,4 @@
+import { OGL_V3_ATTRIBUTIONS, buildSnapshotAccuracyNotice } from "../../compliance/attributions.js";
 import type {
   ExportControlEntryRecord,
   ReadOnlySnapshotStore,
@@ -96,7 +97,10 @@ export function lookupExportControl(
     totalMatched: entries.length,
     entries,
     statutoryFramework: STATUTORY_FRAMEWORK,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK & EU Strategic Export Control schedule"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.ecju,
   };
 }
 
@@ -221,9 +225,12 @@ export function screenExportControl(
   store: ReadOnlySnapshotStore,
   input: ExportControlScreenInput
 ): ExportControlScreenOutput {
+  const meta = store.getMetadata();
   return {
     ...evaluateExportControlScreen(store, input),
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.ecju,
   };
 }
 
@@ -246,11 +253,14 @@ export function screenExportControlBatch(
     results.push({ index, ...screened });
   }
 
+  const meta = store.getMetadata();
   return {
     totalRequested: input.items.length,
     summaryByDetermination,
     results,
     legalNotice: INDICATIVE_LEGAL_NOTICE,
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.ecju,
   };
 }

@@ -1,3 +1,5 @@
+import { CORPORATE_DISCLOSURE } from "../compliance/attributions.js";
+
 export const COMPANY_INFO = {
   legalName: "HGN Industries Ltd",
   registrationPlace: "Scotland",
@@ -15,6 +17,8 @@ export type ActiveNavPath =
   | "/uk-cbam-2027"
   | "/status"
   | "/support"
+  | "/billing"
+  | "/checkout"
   | "/privacy"
   | "/terms"
   | "/refunds";
@@ -47,11 +51,10 @@ export function renderTopNav(activePath: ActiveNavPath): string {
 }
 
 export function renderSiteFooter(metaPrefixHtml?: string): string {
-  const entityText = `${COMPANY_INFO.legalName} (Registered in ${COMPANY_INFO.registrationPlace}, No. ${COMPANY_INFO.companyNumber})`;
-  const left = metaPrefixHtml ? `${metaPrefixHtml} &middot; ${entityText}` : entityText;
+  const left = metaPrefixHtml ? `${metaPrefixHtml} &middot; ${CORPORATE_DISCLOSURE}` : CORPORATE_DISCLOSURE;
 
   return `<footer>
       <span>${left}</span>
-      <span><a href="/">Overview</a> &middot; <a href="/try">Live Sandbox</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/status">Status</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a> &middot; <a href="${COMPANY_INFO.glamaUrl}" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="${COMPANY_INFO.securityPolicyUrl}" rel="noopener noreferrer">Security Policy</a></span>
+      <span><a href="/">Overview</a> &middot; <a href="/try">Live Sandbox</a> &middot; <a href="/uk-cbam-2027">UK CBAM 2027</a> &middot; <a href="/status">Status</a> &middot; <a href="/llms.txt">/llms.txt</a> &middot; <a href="/billing">Manage Billing</a> &middot; <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="/refunds">Refunds</a> &middot; <a href="/support">Support</a> &middot; <a href="${COMPANY_INFO.glamaUrl}" rel="noopener noreferrer">Glama Connector</a> &middot; <a href="${COMPANY_INFO.securityPolicyUrl}" rel="noopener noreferrer">Security Policy</a></span>
     </footer>`;
 }

@@ -727,14 +727,17 @@ def _seed_fixture_data(conn: sqlite3.Connection, built_at_utc: str) -> None:
             "2026-01-01",
         ),
     ]
+    normalized_uk_commodities = [
+        (*row, None) if len(row) == 8 else row for row in uk_commodities
+    ]
     conn.executemany(
         """
         INSERT INTO uk_tariff_commodities
         (code, description, third_country_duty_pct, specific_duty_json, vat_rate_pct,
-         preferential_rates_json, supplementary_unit, effective_from)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         preferential_rates_json, supplementary_unit, effective_from, validity_end_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        uk_commodities,
+        normalized_uk_commodities,
     )
 
     us_hts = [
@@ -1046,6 +1049,11 @@ def _seed_fixture_data(conn: sqlite3.Connection, built_at_utc: str) -> None:
     meta_rows = [
         ("schema_version", SNAPSHOT_SCHEMA_VERSION),
         ("built_at_utc", built_at_utc),
+        ("uk_cbam_commencement_date", "2027-01-01"),
+        (
+            "uk_tariff_cutover_2027_live",
+            "true" if built_at_utc >= "2027-01-01T00:00:00Z" else "false",
+        ),
         (
             "source_digests_json",
             json.dumps(
@@ -1216,14 +1224,17 @@ def _seed_production_data(
             f"Production snapshot sanctions_entries missing required sources: {', '.join(missing_sources)}."
         )
 
+    normalized_uk_rows = [
+        (*row, None) if len(row) == 8 else row for row in uk_rows
+    ]
     conn.executemany(
         """
         INSERT INTO uk_tariff_commodities
         (code, description, third_country_duty_pct, specific_duty_json, vat_rate_pct,
-         preferential_rates_json, supplementary_unit, effective_from)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         preferential_rates_json, supplementary_unit, effective_from, validity_end_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        uk_rows,
+        normalized_uk_rows,
     )
     conn.executemany(
         """
@@ -1371,6 +1382,11 @@ def _seed_production_data(
         [
             ("schema_version", SNAPSHOT_SCHEMA_VERSION),
             ("built_at_utc", built_at_utc),
+            ("uk_cbam_commencement_date", "2027-01-01"),
+            (
+                "uk_tariff_cutover_2027_live",
+                "true" if built_at_utc >= "2027-01-01T00:00:00Z" else "false",
+            ),
             ("source_digests_json", json.dumps(payload.get("source_digests", {}))),
         ],
     )

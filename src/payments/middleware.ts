@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Store } from "mppx/server";
 import type { AppConfig } from "../config.js";
+import { SnomedTerritoryLicenseError } from "../compliance/attributions.js";
 import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { PaymentGateContext, PaymentGateHandler, PaymentGateResult } from "../server/http_server.js";
 import { SnapshotMissError } from "../storage/snapshot_store.js";
@@ -20,6 +21,7 @@ import {
 import { StripeMppVerifier, effectiveStripeMppAmountUsd } from "./stripe_mpp_verifier.js";
 import type { Http402Challenge } from "./types.js";
 import type { X402ReplayStore } from "./x402_replay_store.js";
+import { classifyUkStablecoinTaxTreatment } from "./x402_tax_ledger.js";
 import {
   X402FacilitatorVerifier,
   buildX402ChallengeDescriptor,
@@ -207,7 +209,11 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
       precheck();
       return null;
     } catch (err: unknown) {
-      if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+      if (
+        err instanceof SnapshotMissError ||
+        err instanceof CurrencyMismatchError ||
+        err instanceof SnomedTerritoryLicenseError
+      ) {
         return {
           action: "tool_error",
           errorName: err.name,
@@ -264,6 +270,11 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         snapshotSha256: context.snapshotSha256,
         requestSha256: context.requestSha256,
+        asset: requirement.asset,
+        network: requirement.network,
+        atomicAmount: requirement.maxAmountRequired,
+        payTo: requirement.payTo,
+        ukTaxTreatment: classifyUkStablecoinTaxTreatment(new Date().toISOString()),
       });
       const responseHeaders: Record<string, string> = {
         "X-MCP-Settlement-Id": verified.outcome.settlementId,
@@ -307,7 +318,11 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
             },
           };
         } catch (err: unknown) {
-          if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+          if (
+            err instanceof SnapshotMissError ||
+            err instanceof CurrencyMismatchError ||
+            err instanceof SnomedTerritoryLicenseError
+          ) {
             return {
               action: "tool_error",
               errorName: err.name,
@@ -354,7 +369,11 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           },
         };
       } catch (err: unknown) {
-        if (err instanceof SnapshotMissError || err instanceof CurrencyMismatchError) {
+        if (
+          err instanceof SnapshotMissError ||
+          err instanceof CurrencyMismatchError ||
+          err instanceof SnomedTerritoryLicenseError
+        ) {
           return {
             action: "tool_error",
             errorName: err.name,

@@ -1,3 +1,9 @@
+import {
+  CORPORATE_DISCLOSURE,
+  FATF_CITATION,
+  FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+  OGL_V3_ATTRIBUTIONS,
+} from "../compliance/attributions.js";
 import { PRIVACY_PAGE_CSP, PRIVACY_PAGE_CSS } from "./privacy_page.js";
 import { COMPANY_INFO, type ActiveNavPath, renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
@@ -53,20 +59,22 @@ const TERMS_PAGE_HTML = renderLegalDocument({
     "Business-to-business Terms of Service governing TradeCheck MCP API keys, pay-per-call settlement, compliance disclaimers, liability caps, and Scots law jurisdiction.",
   eyebrow: `${COMPANY_INFO.legalName} &middot; Terms of Service`,
   heading: "TradeCheck MCP Terms of Service",
-  subtitle: `Effective 8 December 2026 &middot; Provided by ${COMPANY_INFO.legalName} (${COMPANY_INFO.registrationPlace}, Company No. ${COMPANY_INFO.companyNumber}) for <code>https://mcp.hgn.industries</code>.`,
+  subtitle: `Effective 16 December 2026 &middot; Provided by ${CORPORATE_DISCLOSURE} for <code>https://mcp.hgn.industries</code>.`,
   bodyHtml: `      <section class="legal-section">
         <h2>1. Contracting Entity &amp; Business-to-Business (B2B) Scope</h2>
-        <p>These Terms of Service form a legally binding agreement between <strong>${COMPANY_INFO.legalName}</strong> (registered in ${COMPANY_INFO.registrationPlace}, Company Number <code>${COMPANY_INFO.companyNumber}</code>, Registered Office: ${COMPANY_INFO.registeredOffice}) and the customer organisation or professional user accessing TradeCheck MCP.</p>
-        <p>TradeCheck MCP is designed and offered strictly as a <strong>business-to-business (B2B)</strong> compliance and engineering data API/MCP service for trade, legal, engineering, and software teams.</p>
+        <p>These Terms of Service form a legally binding agreement between <strong>${CORPORATE_DISCLOSURE}</strong> and the customer organisation or professional user accessing TradeCheck MCP.</p>
+        <p>TradeCheck MCP is designed and offered strictly as a <strong>business-to-business (B2B)</strong> compliance and engineering data API/MCP service for trade, legal, engineering, and software teams, confirmed via explicit pre-checkout B2B attestation on <a href="/checkout">/checkout</a>.</p>
       </section>
 
       <section class="legal-section">
-        <h2>2. Service Scope, No Advice &amp; No Sole-Reliance Disclaimer</h2>
+        <h2>2. Service Scope, Regulatory Boundaries &amp; Statutory Disclaimers</h2>
         <p>TradeCheck MCP provides deterministic, zero-LLM compliance data lookups across UK/US customs tariffs, UK/EU CBAM 2027 statutory CN rules, sanctions lists, AML country risk indicators, dual-use export controls, OpenAPI 3.1/NHS FHIR UK Core validation, and England GPDO planning calculations.</p>
         <ul>
-          <li><strong>Informational Data Only:</strong> Tool outputs are automated engineering and reference calculations derived from published statutory snapshots and do <strong>not</strong> constitute legal, customs brokerage, tax, export-licensing, regulatory, clinical, architectural, or financial advice.</li>
-          <li><strong>No Sole Reliance (Human-in-the-Loop):</strong> You must independently verify all critical outputs with qualified customs brokers, legal counsel, compliance officers, or competent authorities before submitting HMRC/EU CBAM returns, customs declarations, export licence applications, sanctions clearances, or planning/clinical filings. Never use TradeCheck MCP outputs on a basis of sole reliance where statutory penalties, regulatory enforcement, or safety risks apply.</li>
-          <li><strong>Upstream Data &amp; Coverage Tiers:</strong> Snapshots reflect upstream government feeds (GOV.UK, HMRC, FCDO, OFAC, USITC) at the build timestamp published on <code>/status</code> and <code>/llms.txt</code> and are subject to upstream publication timing, amendments, or temporary lag. Distinctions between Production datasets and Preview sample datasets are documented on <code>/</code>, <code>/status</code>, and <code>/llms.txt</code>.</li>
+          <li><strong>Informational Data Only &amp; No Sole Reliance (Human-in-the-Loop):</strong> Tool outputs are automated engineering and reference calculations derived from published statutory snapshots and do <strong>not</strong> constitute legal, customs brokerage, tax, export-licensing, regulatory, clinical, architectural, or financial advice. Never use TradeCheck MCP outputs on a basis of sole reliance where statutory penalties or safety risks apply.</li>
+          <li><strong>Not a Licensed Customs Broker (US 19 U.S.C. &sect; 1641 &amp; CBP Ruling H290535):</strong> ${COMPANY_INFO.legalName} is not a licensed customs broker. <code>tariff_lookup</code>, <code>freight_landed_cost</code>, and their batch counterparts execute deterministic lookup and arithmetic strictly on user-supplied commodity/HTS codes and never classify client merchandise for US or UK customs entry. Tariff data and Companies House corporate screening rows are clearly labelled preview sample datasets.</li>
+          <li><strong>Not a Consumer Reporting Agency (US FCRA 15 U.S.C. &sect; 1681):</strong> ${COMPANY_INFO.legalName} is not a Consumer Reporting Agency under the Fair Credit Reporting Act. Screening tools provide public sanctions and corporate registry checks only and do not compile consumer reports.</li>
+          <li><strong>Non-Clinical Validation &amp; SNOMED CT Licensing Boundaries:</strong> <code>validate_fhir_ukcore</code> executes syntactic FHIR schema checks only &mdash; it is not a medical device or clinical decision support tool, and ships no SNOMED CT terminology files. Use is restricted to SNOMED International Member Territories under NHS TRUD UKTC Affiliate sub-licence flow-down terms; deployment outside Member Territories requires separate SNOMED International MLDS Affiliate registration and fee payment.</li>
+          <li><strong>Snapshot-Bound Accuracy &amp; 1 Jan 2027 Cutover:</strong> Every tool output&apos;s accuracy is strictly bounded to its reported <code>snapshotSha256</code> and <code>snapshotBuiltAtUtc</code> timestamp. Statutory rules reflect upstream government feeds (HMRC, FCDO, OFAC, USITC, GOV.UK) as at that build timestamp, including the scheduled 1 January 2027 UK CBAM &amp; tariff cutover.</li>
         </ul>
       </section>
 
@@ -75,18 +83,19 @@ const TERMS_PAGE_HTML = renderLegalDocument({
         <ul>
           <li><strong>Free Sandbox (<code>Bearer tradecheck_trial</code>):</strong> Limited evaluation quota per day for single-item tools without signup or payment card.</li>
           <li><strong>Credit Pack (\$10 one-time):</strong> Grants 250 API call credits for issued <code>pmcp_live_</code> Bearer keys.</li>
-          <li><strong>Pro Monthly (\$29/mo):</strong> Grants 1,500 API call credits per monthly billing cycle (auto-renews via Stripe until cancelled).</li>
+          <li><strong>Pro Monthly (\$29/mo):</strong> Grants 1,500 API call credits per monthly billing cycle (auto-renews via Stripe until cancelled online in one step via <a href="/billing">/billing</a>).</li>
           <li><strong>Credit Metering:</strong> Standard single-item lookups consume 1 credit; batch tools priced at \$0.50 USD or above consume 10 credits per billed call.</li>
           <li><strong>Pay-Per-Call Protocol Rails:</strong> Supports x402 Base Mainnet USDC and Stripe Machine Payments Protocol (MPP) per-call settlement.</li>
-          <li><strong>Zero-Billing Precheck:</strong> Requests that fail precheck due to an unlisted snapshot lookup (<code>SnapshotMissError</code>) or currency mismatch (<code>CurrencyMismatchError</code>) return <code>X-TradeCheck-Billed: false</code> and consume zero paid credits or trial quota.</li>
+          <li><strong>Zero-Billing Precheck:</strong> Requests that fail precheck due to an unlisted snapshot lookup (<code>SnapshotMissError</code>), unsupported currency (<code>CurrencyMismatchError</code>), or Non-Member SNOMED territory (<code>SnomedTerritoryLicenseError</code>) return <code>X-TradeCheck-Billed: false</code> and consume zero paid credits or trial quota.</li>
         </ul>
       </section>
 
       <section class="legal-section">
-        <h2>4. Acceptable Use, Security &amp; Suspension</h2>
+        <h2>4. Acceptable Use, US FCRA Prohibition &amp; Suspension</h2>
         <ul>
           <li>You are responsible for keeping your <code>pmcp_live_</code> API keys confidential, rotating compromised keys immediately, and all activity occurring under your credentials.</li>
-          <li>Do not bypass rate limits, payment gates, origin protections, or sanctions controls, attempt unauthorised access, or scrape/mirror entire statutory databases for redistribution as a competing bulk feed.</li>
+          <li><strong>US FCRA Prohibition (15 U.S.C. &sect; 1681):</strong> You must not use <code>sanctions_screen_entity</code>, <code>sanctions_screen_batch</code>, <code>uk_entity_compliance_check</code>, or any other TradeCheck MCP endpoint in whole or in part to determine consumer creditworthiness, employment eligibility, tenant screening, insurance underwriting, or any other purpose regulated by the US Fair Credit Reporting Act.</li>
+          <li>Do not use <code>validate_fhir_ukcore</code> for clinical diagnosis/patient treatment or in Non-Member SNOMED Territories without an active MLDS Affiliate licence, and do not bypass rate limits, payment gates, origin protections, or scrape entire statutory tables for competing redistribution.</li>
           <li>${COMPANY_INFO.legalName} may suspend or revoke access immediately if fraud, chargeback, refund reversal, material breach, or abusive traffic is detected.</li>
         </ul>
       </section>
@@ -104,12 +113,21 @@ const TERMS_PAGE_HTML = renderLegalDocument({
 
       <section class="legal-section">
         <h2>7. Customer Indemnity</h2>
-        <p>You agree to indemnify and hold harmless ${COMPANY_INFO.legalName} against any third-party claims, regulatory investigations, customs or tax penalties, losses, and reasonable legal costs arising out of your breach of these Terms, misuse of API credentials, violation of applicable export/sanctions laws, or reliance on automated lookup outputs without required independent verification.</p>
+        <p>You agree to indemnify and hold harmless ${COMPANY_INFO.legalName} against any third-party claims, regulatory investigations, Fair Credit Reporting Act (<code>15 U.S.C. &sect; 1681</code>) claims, customs or tax penalties, SNOMED International licensing claims, losses, and reasonable legal costs arising out of your breach of these Terms, prohibited consumer-eligibility screening, misuse of API credentials, violation of applicable export/sanctions laws, or reliance on automated lookup outputs without required independent verification.</p>
       </section>
 
       <section class="legal-section">
-        <h2>8. Intellectual Property &amp; Governing Law</h2>
-        <p>${COMPANY_INFO.legalName} retains all intellectual property rights in the TradeCheck MCP software, schemas, documentation, and service branding. Underlying UK government statutory data includes public-sector information licensed under the Open Government Licence v3.0.</p>
+        <h2>8. Intellectual Property, Open Data Attributions &amp; Governing Law</h2>
+        <p>${COMPANY_INFO.legalName} retains all intellectual property rights in the TradeCheck MCP software, schemas, documentation, and service branding.</p>
+        <ul>
+          <li><strong>HMRC Tariff &amp; UK CBAM:</strong> ${OGL_V3_ATTRIBUTIONS.hmrc}</li>
+          <li><strong>UK Sanctions List (FCDO) &amp; US OFAC:</strong> ${OGL_V3_ATTRIBUTIONS.fcdo}</li>
+          <li><strong>Companies House Entity Data:</strong> ${OGL_V3_ATTRIBUTIONS.companiesHouse}</li>
+          <li><strong>GPDO Statutory Planning Rules:</strong> ${OGL_V3_ATTRIBUTIONS.gpdo}</li>
+          <li><strong>NHS England UK Core &amp; TRUD UKTC:</strong> ${OGL_V3_ATTRIBUTIONS.nhsEngland}</li>
+          <li><strong>UK Strategic Export Controls:</strong> ${OGL_V3_ATTRIBUTIONS.ecju}</li>
+          <li><strong>FATF Country Lists (CC BY 4.0):</strong> Source: ${FATF_CITATION}. ${FATF_VERBATIM_ADAPTATION_DISCLAIMER}</li>
+        </ul>
         <p>These Terms and any dispute or claim (including non-contractual disputes or claims) arising out of or in connection with them are governed by and construed in accordance with <strong>Scots law</strong>, and the <strong>courts of Scotland</strong> have exclusive jurisdiction. Notices &amp; Support: <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a>.</p>
       </section>`,
 });
@@ -147,8 +165,9 @@ const REFUNDS_PAGE_HTML = renderLegalDocument({
       </section>
 
       <section class="legal-section">
-        <h2>4. How to Request Cancellation or a Refund</h2>
-        <p>Email <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a> from your billing email address with your Stripe Checkout Session ID, receipt reference, or subscription ID. Requests are handled within 1 business day (UK business hours).</p>
+        <h2>4. How to Cancel in 1 Click or Request a Refund</h2>
+        <p><strong>1-Click Online Cancellation (Pro Monthly):</strong> Cancel your subscription online anytime in one step using the <a href="/billing">Stripe Customer Portal (/billing)</a> with your <code>pmcp_live_</code> key or billing email. Cancellation takes effect immediately without emailing or calling support.</p>
+        <p><strong>Refund Eligibility Requests:</strong> Email <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a> from your billing email address with your Stripe Checkout Session ID or receipt reference. Verified refund requests are handled within 1 business day (UK business hours).</p>
       </section>`,
 });
 
@@ -165,6 +184,7 @@ const SUPPORT_PAGE_HTML = renderLegalDocument({
         <ul>
           <li><strong>Email Support:</strong> <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a> (target response within 1 business day, Monday&ndash;Friday UK business hours).</li>
           <li><strong>B2B Pilot &amp; Enterprise Volume:</strong> Email <a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a> for 100-call evaluation keys, higher rate limits, signed UK GDPR DPAs, or Stripe invoice billing changes.</li>
+          <li><strong>1-Click Billing &amp; Subscription Portal:</strong> Manage or cancel your Pro Monthly subscription online anytime at <a href="/billing">/billing</a> via Stripe Customer Portal.</li>
           <li><strong>Key Loss or Revocation:</strong> TradeCheck MCP hashes API keys with <code>SHA-256</code> and cannot recover lost plaintext keys; email us from your Stripe billing address to revoke a compromised key and issue a replacement.</li>
         </ul>
       </section>

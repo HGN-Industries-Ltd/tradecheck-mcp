@@ -18,6 +18,15 @@ export const SettlementLedgerRecordSchema = z
     amountUsd: z.number().positive(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
     requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    asset: z.string().min(1).optional(),
+    network: z.string().min(1).optional(),
+    atomicAmount: z.string().regex(/^\d+$/).optional(),
+    payTo: z.string().min(1).optional(),
+    amountGbp: z.number().nonnegative().optional(),
+    fxUsdToGbp: z.number().positive().optional(),
+    fxSource: z.string().min(1).optional(),
+    fxQuotedAtUtc: z.string().datetime().optional(),
+    ukTaxTreatment: z.enum(["cryptoasset_disposal", "loan_relationship"]).optional(),
   })
   .strict();
 

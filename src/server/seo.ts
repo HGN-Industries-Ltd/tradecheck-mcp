@@ -15,6 +15,7 @@ export function renderRobotsTxt(config: AppConfig): string {
   return [
     "User-agent: *",
     "Allow: /",
+    "Disallow: /billing/portal",
     "Disallow: /checkout/success",
     "Disallow: /webhooks/",
     "",

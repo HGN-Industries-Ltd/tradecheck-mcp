@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS uk_tariff_commodities (
   vat_rate_pct REAL NOT NULL,
   preferential_rates_json TEXT NOT NULL,
   supplementary_unit TEXT,
-  effective_from TEXT NOT NULL
+  effective_from TEXT NOT NULL,
+  validity_end_date TEXT
 );
 
 CREATE TABLE IF NOT EXISTS us_hts_commodities (

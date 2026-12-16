@@ -402,6 +402,20 @@ describe("FirestoreApiKeyStore", () => {
     expect(
       await store.consumeKeyCall({ rawKey: prov.rawKey, toolName: "tariff_lookup", costCalls: 1 })
     ).toEqual({ ok: false, reason: "API key is revoked." });
+
+    // Lookup billing account for Billing Portal session creation
+    expect(await store.lookupBillingAccountByApiKey("bad_key")).toEqual({ found: false });
+    expect(
+      await store.lookupBillingAccountByApiKey("pmcp_live_MissingKey1234567890abcdef")
+    ).toEqual({ found: false });
+    expect(await store.lookupBillingAccountByApiKey(prov.rawKey)).toEqual({
+      found: true,
+      tier: "pro_monthly",
+      status: "revoked",
+      stripeCustomerId: "cus_fs_1",
+      stripeSubscriptionId: "sub_fs_1",
+      keyPrefix: prov.keyPrefix,
+    });
   });
 });
 

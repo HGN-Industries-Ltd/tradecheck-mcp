@@ -1,3 +1,4 @@
+import { OGL_V3_ATTRIBUTIONS, buildSnapshotAccuracyNotice } from "../../compliance/attributions.js";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import {
   ClassARuleSchema,
@@ -23,7 +24,8 @@ export function evaluateClassARearExtension(
 ): GpdoVerdictOutput {
   const ruleRecord = store.getGpdoRule("CLASS_A");
   const rules = ClassARuleSchema.parse(ruleRecord.rule);
-  const snapshotSha256 = store.getMetadata().sqliteSha256;
+  const meta = store.getMetadata();
+  const snapshotSha256 = meta.sqliteSha256;
 
   const breaches: GpdoBreach[] = [];
   let requiresFullPlanning = false;
@@ -243,7 +245,10 @@ export function evaluateClassARearExtension(
       eavesHeightRemainingM: roundTo2(Math.max(0, effectiveEavesCapM - input.eavesHeightM)),
     },
     statutoryBasis: STATUTORY_BASIS,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(snapshotSha256, meta.builtAtUtc, "England GPDO 2015 Class A statutory rules"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.gpdo,
   });
 }
 
@@ -251,7 +256,8 @@ export function evaluateOutbuildingAndLoft(
   store: ReadOnlySnapshotStore,
   input: GpdoOutbuildingLoftInput
 ): GpdoVerdictOutput {
-  const snapshotSha256 = store.getMetadata().sqliteSha256;
+  const meta = store.getMetadata();
+  const snapshotSha256 = meta.sqliteSha256;
   const breaches: GpdoBreach[] = [];
   const allowancesRemaining: Record<string, number> = {};
   let curtilageCoveragePct = 0;
@@ -439,6 +445,9 @@ export function evaluateOutbuildingAndLoft(
     breaches,
     allowancesRemaining,
     statutoryBasis: STATUTORY_BASIS,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
     snapshotSha256,
+    complianceNotice: buildSnapshotAccuracyNotice(snapshotSha256, meta.builtAtUtc, "England GPDO 2015 Class B & E statutory rules"),
+    attributionNotice: OGL_V3_ATTRIBUTIONS.gpdo,
   });
 }

@@ -186,8 +186,9 @@ export function renderCbamPage(options: {
           </li>
         </ul>
         <div class="actions">
-          ${checkoutHref ? `<a class="btn btn-primary" href="${escapeHtml(checkoutHref)}" rel="noopener noreferrer">Pro $29/mo (1,500 calls)</a>` : ""}
-          ${creditPackHref ? `<a class="btn" href="${escapeHtml(creditPackHref)}" rel="noopener noreferrer">Credit Pack $10 (250 calls)</a>` : ""}
+          ${checkoutHref ? `<a class="btn btn-primary" href="/checkout?plan=pro_monthly">Pro $29/mo (1,500 calls)</a>` : ""}
+          ${creditPackHref ? `<a class="btn" href="/checkout?plan=credit_pack">Credit Pack $10 (250 calls)</a>` : ""}
+          <a class="btn" href="/billing">Manage / Cancel in 1 Click</a>
         </div>
       </section>
     </main>

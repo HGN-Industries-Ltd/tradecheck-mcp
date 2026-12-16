@@ -59,7 +59,11 @@ export const CbamScopeCheckOutputSchema = z
     euEmissionsScope: CbamEuEmissionsScopeSchema.nullable(),
     statutorySource: z.string(),
     effectiveFrom: z.string().nullable(),
+    ukCbamCommencementDate: z.literal("2027-01-01"),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -134,7 +138,11 @@ export const CbamEmissionsEstimateOutputSchema = z
     pricingNote: z.string(),
     statutorySource: z.string(),
     effectiveFrom: z.string().nullable(),
+    ukCbamCommencementDate: z.literal("2027-01-01"),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -220,7 +228,11 @@ export const CbamBatchCheckOutputSchema = z
     totalEmbeddedTco2e: z.number().nonnegative().nullable(),
     ukRegistrationThresholdGbp: z.literal(50000),
     results: z.array(CbamBatchCheckItemResultSchema),
+    ukCbamCommencementDate: z.literal("2027-01-01"),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 

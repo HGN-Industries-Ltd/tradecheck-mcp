@@ -113,6 +113,17 @@ export type RevealCheckoutKeyResult =
       readonly email: string | null;
     };
 
+export type BillingAccountLookupResult =
+  | { readonly found: false }
+  | {
+      readonly found: true;
+      readonly tier: ApiKeyTier;
+      readonly status: "active" | "revoked";
+      readonly stripeCustomerId: string | null;
+      readonly stripeSubscriptionId: string | null;
+      readonly keyPrefix: string;
+    };
+
 export interface ApiKeyStore {
   provisionFromCheckout(input: ProvisionFromCheckoutInput): Promise<ProvisionFromCheckoutResult>;
   renewSubscriptionQuota(input: RenewSubscriptionQuotaInput): Promise<RenewSubscriptionQuotaResult>;
@@ -126,6 +137,7 @@ export interface ApiKeyStore {
   }): Promise<RevokeKeyResult>;
   consumeKeyCall(input: ConsumeKeyCallInput): Promise<ConsumeKeyCallResult>;
   revealCheckoutKeyOnce(sessionId: string): Promise<RevealCheckoutKeyResult>;
+  lookupBillingAccountByApiKey(rawKey: string): Promise<BillingAccountLookupResult>;
 }
 
 interface StoredApiKeyRecord {
@@ -357,6 +369,25 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
       tier: reveal.tier,
       callsRemaining: reveal.callsRemaining,
       email: reveal.email,
+    };
+  }
+
+  async lookupBillingAccountByApiKey(rawKey: string): Promise<BillingAccountLookupResult> {
+    const trimmed = rawKey.trim();
+    if (!RAW_KEY_PATTERN.test(trimmed)) {
+      return { found: false };
+    }
+    const record = this.apiKeys.get(hashApiKey(trimmed));
+    if (!record) {
+      return { found: false };
+    }
+    return {
+      found: true,
+      tier: record.tier,
+      status: record.status,
+      stripeCustomerId: record.stripeCustomerId,
+      stripeSubscriptionId: record.stripeSubscriptionId,
+      keyPrefix: record.keyPrefix,
     };
   }
 }
@@ -638,5 +669,25 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
         email: data.email,
       } as const;
     });
+  }
+
+  async lookupBillingAccountByApiKey(rawKey: string): Promise<BillingAccountLookupResult> {
+    const trimmed = rawKey.trim();
+    if (!RAW_KEY_PATTERN.test(trimmed)) {
+      return { found: false };
+    }
+    const snap = await this.firestore.collection("api_keys").doc(hashApiKey(trimmed)).get();
+    if (!snap.exists) {
+      return { found: false };
+    }
+    const data = snap.data() as StoredApiKeyRecord;
+    return {
+      found: true,
+      tier: data.tier,
+      status: data.status,
+      stripeCustomerId: data.stripeCustomerId,
+      stripeSubscriptionId: data.stripeSubscriptionId,
+      keyPrefix: data.keyPrefix,
+    };
   }
 }

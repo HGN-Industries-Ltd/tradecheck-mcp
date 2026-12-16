@@ -63,6 +63,8 @@ export const SanctionsScreenOutputSchema = z
     matches: z.array(SanctionsMatchSchema),
     listSnapshotUtc: z.string().datetime(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -131,7 +133,11 @@ export const UkEntityComplianceOutputSchema = z
     companyFoundInSnapshot: z.boolean(),
     sanctionsHits: z.array(UkComplianceSanctionsHitSchema),
     ruleTrace: z.array(z.string()),
+    coverageTier: z.literal("preview_sample"),
+    snapshotBuiltAtUtc: z.string(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 
@@ -187,6 +193,8 @@ export const SanctionsScreenBatchOutputSchema = z
     results: z.array(SanctionsScreenBatchItemResultSchema),
     listSnapshotUtc: z.string().datetime(),
     snapshotSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    complianceNotice: z.string(),
+    attributionNotice: z.string(),
   })
   .strict();
 

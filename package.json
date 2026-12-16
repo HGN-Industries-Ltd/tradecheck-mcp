@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "compliance:sbom": "node scripts/check_sbom_and_licenses.mjs --output-dir build/compliance",
+    "tax:x402-gbp": "node scripts/export_x402_gbp_tax_ledger.mjs",
     "snapshot:build-fixture": "python supervisor/snapshot_builder.py --mode fixture --output data/paidmcp_test_fixture.sqlite --manifest data/paidmcp_test_fixture.manifest.json"
   },
   "dependencies": {

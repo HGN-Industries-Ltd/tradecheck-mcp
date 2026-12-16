@@ -1,5 +1,13 @@
 import { z } from "zod";
 import {
+  OGL_V3_ATTRIBUTIONS,
+  SNOMED_NON_CLINICAL_NOTICE,
+  SnomedTerritoryLicenseError,
+  buildSnapshotAccuracyNotice,
+  isSnomedMemberTerritory,
+  normalizeSnomedTerritory,
+} from "../../compliance/attributions.js";
+import {
   SnapshotIntegrityError,
   type ReadOnlySnapshotStore,
 } from "../../storage/snapshot_store.js";
@@ -498,6 +506,12 @@ export class FhirUkCoreValidatorEngine {
   }
 
   validate(input: ValidateFhirUkCoreInput): ValidateFhirUkCoreOutput {
+    const deploymentTerritoryIso2 = normalizeSnomedTerritory(input.deploymentTerritoryIso2 ?? "GB");
+    if (!isSnomedMemberTerritory(deploymentTerritoryIso2)) {
+      throw new SnomedTerritoryLicenseError(deploymentTerritoryIso2);
+    }
+
+    const meta = this.store.getMetadata();
     const { rules, odsRegex, snapshotSha256 } = this.getRulePack();
     const profileRule = rules.profiles[input.profile];
     if (!profileRule) {
@@ -701,9 +715,14 @@ export class FhirUkCoreValidatorEngine {
       valid,
       resourceType,
       profile: input.profile as FhirUkCoreProfile,
+      deploymentTerritoryIso2,
+      snomedMemberTerritoryVerified: true,
       issues,
       checksExecuted,
+      snapshotBuiltAtUtc: meta.builtAtUtc,
       snapshotSha256,
+      complianceNotice: `${SNOMED_NON_CLINICAL_NOTICE} ${buildSnapshotAccuracyNotice(snapshotSha256, meta.builtAtUtc, "NHS FHIR UK Core rule pack")}`,
+      attributionNotice: OGL_V3_ATTRIBUTIONS.nhsEngland,
     });
   }
 

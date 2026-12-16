@@ -1,3 +1,8 @@
+import {
+  FATF_CITATION,
+  FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+  buildSnapshotAccuracyNotice,
+} from "../../compliance/attributions.js";
 import type { AmlCountryRiskRecord, ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
 import type {
   AmlCorridorLeg,
@@ -139,10 +144,15 @@ export function assessAmlCountryRisk(
   store: ReadOnlySnapshotStore,
   input: AmlCountryRiskInput
 ): AmlCountryRiskOutput {
+  const meta = store.getMetadata();
   const fields = evaluateCountryFields(store, input.countryIso2);
   return {
     ...fields,
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    fatfCitation: FATF_CITATION,
+    fatfAdaptationDisclaimer: FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "AML & FATF country risk schedule"),
   };
 }
 
@@ -202,6 +212,7 @@ export function screenAmlCorridor(
     }
   }
 
+  const meta = store.getMetadata();
   return {
     originIso2,
     destinationIso2,
@@ -210,7 +221,11 @@ export function screenAmlCorridor(
     blockedByEmbargo,
     flaggedJurisdictions,
     legs,
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    fatfCitation: FATF_CITATION,
+    fatfAdaptationDisclaimer: FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "AML & FATF corridor risk schedule"),
   };
 }
 
@@ -242,11 +257,16 @@ export function assessAmlCountryRiskBatch(
     results.push({ index, ...fields });
   }
 
+  const meta = store.getMetadata();
   return {
     totalRequested: input.countries.length,
     summaryByRiskTier,
     eddRequiredCount,
     results,
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    fatfCitation: FATF_CITATION,
+    fatfAdaptationDisclaimer: FATF_VERBATIM_ADAPTATION_DISCLAIMER,
+    complianceNotice: buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "AML & FATF batch country risk schedule"),
   };
 }

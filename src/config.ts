@@ -93,6 +93,7 @@ const EnvSchema = z
     ),
     STRIPE_CHECKOUT_URL: optionalHttpsOrHttpUrl,
     STRIPE_CREDIT_PACK_URL: optionalHttpsOrHttpUrl,
+    STRIPE_BILLING_PORTAL_URL: optionalHttpsOrHttpUrl,
     STRIPE_WEBHOOK_SECRET: optionalTrimmedString,
     STRIPE_PRO_PRICE_ID: optionalTrimmedString,
     STRIPE_CREDIT_PACK_PRICE_ID: optionalTrimmedString,
@@ -117,6 +118,12 @@ const EnvSchema = z
     DEAD_LETTER_FROM_EMAIL: optionalTrimmedString,
     MCP_MARKETPLACE_API_KEY: optionalTrimmedString,
     MCP_MARKETPLACE_VERIFY_URL: optionalHttpsOrHttpUrl,
+    MCP_OAUTH_ISSUER: optionalHttpsOrHttpUrl,
+    MCP_OAUTH_SCOPES: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.string().trim().min(1).default("mcp:tools:read,mcp:tools:call")
+    ),
+    MCP_OAUTH_JWKS_URI: optionalHttpsOrHttpUrl,
     EDGE_ORIGIN_SECRET: z.preprocess(
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
       z.string().trim().min(16).optional()
@@ -196,7 +203,10 @@ const EnvSchema = z
         ["X402_FACILITATOR_URL", data.X402_FACILITATOR_URL],
         ["STRIPE_CHECKOUT_URL", data.STRIPE_CHECKOUT_URL],
         ["STRIPE_CREDIT_PACK_URL", data.STRIPE_CREDIT_PACK_URL],
+        ["STRIPE_BILLING_PORTAL_URL", data.STRIPE_BILLING_PORTAL_URL],
         ["MCP_MARKETPLACE_VERIFY_URL", data.MCP_MARKETPLACE_VERIFY_URL],
+        ["MCP_OAUTH_ISSUER", data.MCP_OAUTH_ISSUER],
+        ["MCP_OAUTH_JWKS_URI", data.MCP_OAUTH_JWKS_URI],
       ];
       for (const [field, urlValue] of httpsFields) {
         if (urlValue !== undefined && !isHttpsUrl(urlValue)) {

@@ -1,3 +1,8 @@
+import {
+  FCRA_NON_CRA_NOTICE,
+  OGL_V3_ATTRIBUTIONS,
+  buildSnapshotAccuracyNotice,
+} from "../../compliance/attributions.js";
 import type {
   ReadOnlySnapshotStore,
   SanctionsEntryRecord,
@@ -135,6 +140,8 @@ export function screenSanctionsEntity(
       matches: [],
       listSnapshotUtc: meta.builtAtUtc,
       snapshotSha256: meta.sqliteSha256,
+      complianceNotice: `${FCRA_NON_CRA_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK FCDO & US OFAC sanctions lists")}`,
+      attributionNotice: OGL_V3_ATTRIBUTIONS.fcdo,
     };
   }
 
@@ -179,6 +186,8 @@ export function screenSanctionsEntity(
     matches: boundedMatches,
     listSnapshotUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${FCRA_NON_CRA_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK FCDO & US OFAC sanctions lists")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.fcdo,
   };
 }
 
@@ -320,13 +329,18 @@ export function checkUkEntityCompliance(
     ruleTrace.push("PASS_ACTIVE_COMPANY_NO_INSOLVENCY_NO_SANCTIONS_HITS");
   }
 
+  const meta = store.getMetadata();
   return {
     decision,
     companyRecord: companyRow !== null ? toComplianceCompanyRecord(companyRow) : null,
     companyFoundInSnapshot,
     sanctionsHits,
     ruleTrace,
-    snapshotSha256: store.getMetadata().sqliteSha256,
+    coverageTier: "preview_sample",
+    snapshotBuiltAtUtc: meta.builtAtUtc,
+    snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${FCRA_NON_CRA_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK Companies House preview sample & live sanctions screening")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.companiesHouse,
   };
 }
 
@@ -382,5 +396,7 @@ export function screenSanctionsBatch(
     results,
     listSnapshotUtc: meta.builtAtUtc,
     snapshotSha256: meta.sqliteSha256,
+    complianceNotice: `${FCRA_NON_CRA_NOTICE} ${buildSnapshotAccuracyNotice(meta.sqliteSha256, meta.builtAtUtc, "UK FCDO & US OFAC batch sanctions lists")}`,
+    attributionNotice: OGL_V3_ATTRIBUTIONS.fcdo,
   };
 }
