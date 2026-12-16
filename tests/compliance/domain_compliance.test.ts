@@ -258,7 +258,7 @@ describe("Domain compliance & regulatory attributions (COMP-TC-27..31)", () => {
           }),
         });
         expect(res.status).toBe(200);
-        expect(res.headers.get("x-tradecheck-billed")).toBe("false");
+        expect(res.headers.get("x-tariffbench-billed")).toBe("false");
         const json = (await res.json()) as { result: { isError: boolean } };
         expect(json.result.isError).toBe(true);
 
@@ -280,7 +280,7 @@ describe("Domain compliance & regulatory attributions (COMP-TC-27..31)", () => {
           }),
         });
         expect(usTariffRes.status).toBe(200);
-        expect(usTariffRes.headers.get("x-tradecheck-calls-remaining")).toBe("1499");
+        expect(usTariffRes.headers.get("x-tariffbench-calls-remaining")).toBe("1499");
 
         const gbFreightRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
           method: "POST",
@@ -309,7 +309,7 @@ describe("Domain compliance & regulatory attributions (COMP-TC-27..31)", () => {
           }),
         });
         expect(gbFreightRes.status).toBe(200);
-        expect(gbFreightRes.headers.get("x-tradecheck-calls-remaining")).toBe("1498");
+        expect(gbFreightRes.headers.get("x-tariffbench-calls-remaining")).toBe("1498");
 
         const usFreightMiss = await fetch(`http://127.0.0.1:${port}/mcp`, {
           method: "POST",
@@ -338,7 +338,7 @@ describe("Domain compliance & regulatory attributions (COMP-TC-27..31)", () => {
           }),
         });
         expect(usFreightMiss.status).toBe(200);
-        expect(usFreightMiss.headers.get("x-tradecheck-billed")).toBe("false");
+        expect(usFreightMiss.headers.get("x-tariffbench-billed")).toBe("false");
       } finally {
         await new Promise<void>((resolve, reject) =>
           server.close((err) => (err ? reject(err) : resolve()))

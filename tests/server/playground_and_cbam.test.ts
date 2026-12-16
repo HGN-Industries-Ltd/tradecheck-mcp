@@ -57,7 +57,7 @@ describe("Playground, UK CBAM 2027, and SEO renderers", () => {
       expect(html).not.toContain("<script");
       expect(html).toContain("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
       expect(html).toContain("Bad input &lt;script&gt;alert(1)&lt;/script&gt;");
-      expect(html).toContain("cursor://anysphere.cursor-deeplink/mcp/install?name=tradecheck");
+      expect(html).toContain("cursor://anysphere.cursor-deeplink/mcp/install?name=tariffbench");
       expect(html).toContain('form method="POST" action="/try"');
       expect(html).toContain("top-nav");
       expect(html).toContain('href="/status"');
@@ -258,7 +258,7 @@ describe("HTTP routes /try, /uk-cbam-2027, /robots.txt, /sitemap.xml", () => {
       body: new URLSearchParams({ tool: "cbam_scope_check", cnCode: "bad" }).toString(),
     });
     expect(invalidRes.status).toBe(200);
-    expect(invalidRes.headers.get("cache-control")).toBe("no-store");
+    expect(invalidRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const invalidHtml = await invalidRes.text();
     expect(invalidHtml).toContain("validation");
 
@@ -293,7 +293,7 @@ describe("HTTP routes /try, /uk-cbam-2027, /robots.txt, /sitemap.xml", () => {
       }).toString(),
     });
     expect(firstValid.status).toBe(200);
-    expect(firstValid.headers.get("cache-control")).toBe("no-store");
+    expect(firstValid.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const firstHtml = await firstValid.text();
     expect(firstHtml).toContain("Cement clinkers");
     expect(firstHtml).toContain("1.433");
@@ -313,7 +313,7 @@ describe("HTTP routes /try, /uk-cbam-2027, /robots.txt, /sitemap.xml", () => {
       }).toString(),
     });
     expect(secondValid.status).toBe(200);
-    expect(secondValid.headers.get("cache-control")).toBe("no-store");
+    expect(secondValid.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const secondHtml = await secondValid.text();
     expect(secondHtml).toContain("205.8");
     expect(secondHtml).toContain("0 of 2");

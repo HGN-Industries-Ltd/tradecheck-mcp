@@ -128,6 +128,22 @@ const EnvSchema = z
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
       z.string().trim().min(16).optional()
     ),
+    ALLOWED_HOSTS: optionalTrimmedString,
+    ALLOWED_ORIGINS: optionalTrimmedString,
+    TURNSTILE_SITE_KEY: optionalTrimmedString,
+    TURNSTILE_SECRET_KEY: optionalTrimmedString,
+    CLAIM_TOKEN_SECRET: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.string().trim().min(32).optional()
+    ),
+    SANDBOX_IP_PEPPER: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.string().trim().min(16).optional()
+    ),
+    SNAPSHOT_SIGNING_PUBLIC_KEY_PEM: optionalTrimmedString,
+    X402_SETTLEMENT_MAX_CONCURRENT: z.coerce.number().int().min(1).max(100).default(10),
+    X402_SETTLEMENT_LEASE_MS: z.coerce.number().int().min(1000).max(120_000).default(30_000),
+    PRECHECK_MISS_MAX_PER_MIN: z.coerce.number().int().min(1).max(1000).default(15),
   })
   .superRefine((data, ctx) => {
     if (data.HTTP_MAX_RETRIES !== 0) {
@@ -197,7 +213,29 @@ const EnvSchema = z
       });
     }
 
+    if (data.TURNSTILE_SITE_KEY && !data.TURNSTILE_SECRET_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TURNSTILE_SECRET_KEY"],
+        message: "TURNSTILE_SECRET_KEY is required when TURNSTILE_SITE_KEY is set.",
+      });
+    }
+    if (data.TURNSTILE_SECRET_KEY && !data.TURNSTILE_SITE_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TURNSTILE_SITE_KEY"],
+        message: "TURNSTILE_SITE_KEY is required when TURNSTILE_SECRET_KEY is set.",
+      });
+    }
+
     if (data.NODE_ENV === "production") {
+      if (data.X402_RECEIVER_ADDRESS && data.X402_NETWORK !== "base") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["X402_NETWORK"],
+          message: "Production x402 is pinned exclusively to Base Mainnet ('base' / eip155:8453).",
+        });
+      }
       const httpsFields: ReadonlyArray<readonly [string, string | undefined]> = [
         ["PUBLIC_BASE_URL", data.PUBLIC_BASE_URL],
         ["X402_FACILITATOR_URL", data.X402_FACILITATOR_URL],
@@ -238,7 +276,7 @@ const EnvSchema = z
           code: "custom",
           path: ["STRIPE_PRO_PRICE_ID"],
           message:
-            "Production STRIPE_WEBHOOK_SECRET requires at least one TradeCheck allowlist var (STRIPE_PRO_PRICE_ID, STRIPE_CREDIT_PACK_PRICE_ID, STRIPE_PRO_PAYMENT_LINK_ID, or STRIPE_CREDIT_PACK_PAYMENT_LINK_ID).",
+            "Production STRIPE_WEBHOOK_SECRET requires at least one Tariffbench allowlist var (STRIPE_PRO_PRICE_ID, STRIPE_CREDIT_PACK_PRICE_ID, STRIPE_PRO_PAYMENT_LINK_ID, or STRIPE_CREDIT_PACK_PAYMENT_LINK_ID).",
         });
       }
 

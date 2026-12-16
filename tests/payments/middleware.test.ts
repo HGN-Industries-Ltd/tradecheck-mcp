@@ -163,7 +163,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     const decodedX402 = JSON.parse(
       Buffer.from(paymentRequiredHeader!, "base64").toString("utf8")
     ) as { accepts: Array<{ description?: string }> };
-    expect(decodedX402.accepts[0]?.description).toBe("TradeCheck MCP tariff_lookup");
+    expect(decodedX402.accepts[0]?.description).toBe("Tariffbench MCP tariff_lookup");
     expect(unpaid.headers.get("www-authenticate")).toContain("Payment ");
     const body = (await unpaid.json()) as {
       error: string;
@@ -585,7 +585,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       body: toolCallPayload,
     });
     expect(singleOk.status).toBe(200);
-    expect(singleOk.headers.get("x-tradecheck-calls-remaining")).toBe("14");
+    expect(singleOk.headers.get("x-tariffbench-calls-remaining")).toBe("14");
     expect(singleOk.headers.get("x-mcp-settlement-id")).toMatch(/^ak_/);
 
     // Valid Bearer key on bulk tool deducts 10 calls (14 -> 4)
@@ -606,7 +606,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       }),
     });
     expect(bulkOk.status).toBe(200);
-    expect(bulkOk.headers.get("x-tradecheck-calls-remaining")).toBe("4");
+    expect(bulkOk.headers.get("x-tariffbench-calls-remaining")).toBe("4");
 
     // Insufficient balance for another bulk call (needs 10, has 4) -> 402
     const bulkInsufficient = await fetch(`${baseUrl}/mcp`, {
@@ -694,7 +694,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     expect(tempoEntry.amountUsd).toBe(0.03);
   });
 
-  it("supports Bearer tradecheck_trial free sandbox and legacy Bearer pmcp_trial alias for single tools while preserving HTTP 402 for unauthenticated and bulk calls", async () => {
+  it("supports Bearer tariffbench_trial free sandbox and legacy Bearer tradecheck_trial / pmcp_trial aliases for single tools while preserving HTTP 402 for unauthenticated and bulk calls", async () => {
     const dir = mkdtempSync(join(tmpdir(), "paidmcp-trial-gate-"));
     const ledgerPath = join(dir, "ledger.jsonl");
     const config = loadConfig({
@@ -706,6 +706,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       API_KEY_STORE_MODE: "firestore",
       FREE_TRIAL_DAILY_LIMIT: "2",
       FREE_TRIAL_GLOBAL_DAILY_CAP: "50",
+      EDGE_ORIGIN_SECRET: "test_edge_secret_trial_0123456789",
       STRIPE_CHECKOUT_URL: "https://buy.stripe.com/pro_test",
       STRIPE_CREDIT_PACK_URL: "https://buy.stripe.com/pack_test",
     });
@@ -737,14 +738,17 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     // Unauthenticated call MUST still return HTTP 402 (preserving x402 / MPP protocol) with trialHint
     const unauth = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+      },
       body: toolCallPayload,
     });
     expect(unauth.status).toBe(402);
     const unauthJson = (await unauth.json()) as { trialHint?: string };
-    expect(unauthJson.trialHint).toContain("Bearer tradecheck_trial");
+    expect(unauthJson.trialHint).toContain("Bearer tariffbench_trial");
 
-    // Bulk tool rejects tradecheck_trial immediately with 402
+    // Bulk tool rejects tariffbench_trial immediately with 402
     const bulkPayload = JSON.stringify({
       jsonrpc: "2.0",
       id: 21,
@@ -758,7 +762,8 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-IP": "198.51.100.25",
       },
       body: bulkPayload,
@@ -770,34 +775,37 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-IP": "198.51.100.25",
       },
       body: toolCallPayload,
     });
     expect(t1.status).toBe(200);
-    expect(t1.headers.get("x-tradecheck-trial-remaining")).toBe("1");
-    expect(t1.headers.get("x-tradecheck-trial-limit")).toBe("2");
+    expect(t1.headers.get("x-tariffbench-trial-remaining")).toBe("1");
+    expect(t1.headers.get("x-tariffbench-trial-limit")).toBe("2");
     expect(t1.headers.get("x-mcp-settlement-id")).toMatch(/^trial_/);
 
     const t2 = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-IP": "198.51.100.25",
       },
       body: toolCallPayload,
     });
     expect(t2.status).toBe(200);
-    expect(t2.headers.get("x-tradecheck-trial-remaining")).toBe("0");
+    expect(t2.headers.get("x-tariffbench-trial-remaining")).toBe("0");
 
     // 3rd call from same IP is rejected with HTTP 402
     const t3 = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-IP": "198.51.100.25",
       },
       body: toolCallPayload,
@@ -809,6 +817,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
         Authorization: "Bearer pmcp_trial",
         "X-Real-IP": "198.51.100.99",
       },
@@ -816,39 +825,42 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     });
     expect(legacyBulkTrial.status).toBe(402);
 
-    // Backwards-compatible legacy Bearer pmcp_trial alias still works on a fresh IP and shares the same trial gate
+    // Backwards-compatible legacy Bearer tradecheck_trial alias still works on a fresh IP and shares the same trial gate
     const legacy1 = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer pmcp_trial",
-        "X-Real-IP": "198.51.100.99",
-      },
-      body: toolCallPayload,
-    });
-    expect(legacy1.status).toBe(200);
-    expect(legacy1.headers.get("x-tradecheck-trial-remaining")).toBe("1");
-    expect(legacy1.headers.get("x-tradecheck-trial-limit")).toBe("2");
-    expect(legacy1.headers.get("x-mcp-settlement-id")).toMatch(/^trial_/);
-
-    // Mixing tradecheck_trial and legacy pmcp_trial from the same IP consumes the shared daily budget
-    const mixed2 = await fetch(`${baseUrl}/mcp`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
         Authorization: "Bearer tradecheck_trial",
         "X-Real-IP": "198.51.100.99",
       },
       body: toolCallPayload,
     });
+    expect(legacy1.status).toBe(200);
+    expect(legacy1.headers.get("x-tariffbench-trial-remaining")).toBe("1");
+    expect(legacy1.headers.get("x-tariffbench-trial-limit")).toBe("2");
+    expect(legacy1.headers.get("x-mcp-settlement-id")).toMatch(/^trial_/);
+
+    // Mixing tariffbench_trial and legacy pmcp_trial from the same IP consumes the shared daily budget
+    const mixed2 = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
+        Authorization: "Bearer pmcp_trial",
+        "X-Real-IP": "198.51.100.99",
+      },
+      body: toolCallPayload,
+    });
     expect(mixed2.status).toBe(200);
-    expect(mixed2.headers.get("x-tradecheck-trial-remaining")).toBe("0");
+    expect(mixed2.headers.get("x-tariffbench-trial-remaining")).toBe("0");
 
     // Subsequent legacy pmcp_trial call after limit exhausted is rejected with HTTP 402
     const legacy3 = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "X-Edge-Secret": "test_edge_secret_trial_0123456789",
         Authorization: "Bearer pmcp_trial",
         "X-Real-IP": "198.51.100.99",
       },
@@ -1179,17 +1191,17 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     });
     expect(afterMissPaid).toMatchObject({
       action: "allow",
-      responseHeaders: expect.objectContaining({ "X-TradeCheck-Calls-Remaining": "9" }),
+      responseHeaders: expect.objectContaining({ "X-Tariffbench-Calls-Remaining": "9" }),
     });
 
     // Free trial precheck miss does not consume any of the 5 daily IP quota
     const trialMiss = await paymentGate(
-      makeContext({ authorization: "Bearer tradecheck_trial" })
+      makeContext({ authorization: "Bearer tariffbench_trial" })
     );
     expect(trialMiss).toMatchObject({ action: "tool_error", errorName: "SnapshotMissError" });
     const trialOk = await paymentGate({
       req: {
-        headers: { authorization: "Bearer tradecheck_trial" },
+        headers: { authorization: "Bearer tariffbench_trial" },
         socket: { remoteAddress: "203.0.113.55" },
       } as never,
       toolName: "tariff_lookup",
@@ -1201,7 +1213,7 @@ describe("Hybrid HTTP 402 payment middleware (end-to-end)", () => {
     });
     expect(trialOk).toMatchObject({
       action: "allow",
-      responseHeaders: expect.objectContaining({ "X-TradeCheck-Trial-Remaining": "4" }),
+      responseHeaders: expect.objectContaining({ "X-Tariffbench-Trial-Remaining": "4" }),
     });
 
     // Ledger only recorded the 1 real paid Bearer call (none of the precheck misses)

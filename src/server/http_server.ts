@@ -8,16 +8,22 @@ import type { AppConfig, PackId } from "../config.js";
 import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { ApiKeyStore } from "../payments/api_key_store.js";
 import type { WelcomeEmailSender } from "../payments/key_email_sender.js";
-import type { FreeTrialStore } from "../payments/free_trial_store.js";
-import { extractClientIp } from "../payments/free_trial_store.js";
+import {
+  extractClientIp,
+  hashClientIpDaily,
+  type FreeTrialStore,
+} from "../payments/free_trial_store.js";
 import { createZeroRetryStripeClient } from "../payments/stripe_mpp_verifier.js";
 import { handleStripeWebhook } from "../payments/stripe_webhook.js";
+import { verifyTurnstileToken } from "../payments/turnstile.js";
 import { SnapshotMissError, type ReadOnlySnapshotStore } from "../storage/snapshot_store.js";
+import { formatSafeValidationError, sanitizePreview64 } from "../tools/error_sanitizer.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
 import { CBAM_PAGE_CSP, parseCbamFormParams, renderCbamPage } from "./cbam_page.js";
 import {
   BILLING_PAGE_CSP,
   type CheckoutPlan,
+  buildCheckoutPageCsp,
   renderBillingPortalPage,
   renderCheckoutGatePage,
 } from "./billing_pages.js";
@@ -61,6 +67,43 @@ const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../publi
 const ICON_PNG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.png"));
 const ICON_SVG_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, "icon.svg"));
 const GLAMA_CLAIM_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, ".well-known/glama.json"));
+const SECURITY_TXT_BYTES: Buffer = readFileSync(resolve(PUBLIC_DIR, ".well-known/security.txt"));
+const STRICT_NO_STORE_VALUE = "private, no-store, no-cache, max-age=0, must-revalidate";
+const wrappedNoStoreResponses = new WeakSet<ServerResponse>();
+
+export function enforceStrictNoStoreResponse(res: ServerResponse): void {
+  res.setHeader("Cache-Control", STRICT_NO_STORE_VALUE);
+  res.setHeader("Pragma", "no-cache");
+  if (wrappedNoStoreResponses.has(res)) {
+    return;
+  }
+  wrappedNoStoreResponses.add(res);
+  const originalWriteHead = res.writeHead.bind(res) as (...args: unknown[]) => ServerResponse;
+  res.writeHead = ((statusCode: number, ...rest: unknown[]): ServerResponse => {
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (Array.isArray(arg)) {
+        rest[i] = arg.filter(
+          (v, idx) =>
+            idx % 2 === 1 ||
+            (String(v).toLowerCase() !== "cache-control" && String(v).toLowerCase() !== "pragma")
+        );
+      } else if (typeof arg === "object" && arg !== null) {
+        const cleaned: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(arg as Record<string, unknown>)) {
+          const lower = k.toLowerCase();
+          if (lower !== "cache-control" && lower !== "pragma") {
+            cleaned[k] = v;
+          }
+        }
+        rest[i] = cleaned;
+      }
+    }
+    res.setHeader("Cache-Control", STRICT_NO_STORE_VALUE);
+    res.setHeader("Pragma", "no-cache");
+    return originalWriteHead(statusCode, ...rest);
+  }) as typeof res.writeHead;
+}
 
 export interface PaymentGateContext {
   readonly req: IncomingMessage;
@@ -69,6 +112,10 @@ export interface PaymentGateContext {
   readonly priceUsd: number;
   readonly requestSha256: string;
   readonly snapshotSha256: string;
+  readonly method?: string;
+  readonly path?: string;
+  readonly argumentsObj?: Record<string, unknown>;
+  readonly edgeVerified?: boolean;
   readonly signal?: AbortSignal;
   readonly precheck?: () => void;
 }
@@ -85,7 +132,7 @@ export type PaymentGateResult =
     }
   | {
       readonly action: "reject";
-      readonly statusCode: 402;
+      readonly statusCode: 400 | 401 | 402 | 429;
       readonly headers: Readonly<Record<string, string>>;
       readonly body: Record<string, unknown>;
     }
@@ -280,6 +327,94 @@ function extractToolCallName(parsedBody: unknown): string | null {
   return typeof name === "string" ? name : "";
 }
 
+function extractRawHeaderValues(rawHeaders: readonly string[], targetName: string): string[] {
+  const lowerTarget = targetName.toLowerCase();
+  const values: string[] = [];
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    if ((rawHeaders[i] ?? "").toLowerCase() === lowerTarget) {
+      values.push(rawHeaders[i + 1] ?? "");
+    }
+  }
+  return values;
+}
+
+function normalizeHostHeader(rawHost: string): string | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || /[\s/@\\,]/.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.startsWith("[")) {
+    const match = /^(\[[0-9a-f:.]+\])(?::\d{1,5})?$/i.exec(trimmed);
+    return match?.[1] ?? null;
+  }
+  const match = /^([a-z0-9.-]+)(?::\d{1,5})?$/.exec(trimmed);
+  return match?.[1] ?? null;
+}
+
+function isLoopbackHost(host: string): boolean {
+  return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+}
+
+function isLoopbackRemote(req: IncomingMessage): boolean {
+  const remote = (req.socket?.remoteAddress ?? "").trim().toLowerCase();
+  return remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+}
+
+function isAcceptableMcpAcceptHeader(acceptHeader: string | undefined): boolean {
+  if (!acceptHeader || acceptHeader.trim().length === 0) {
+    return true;
+  }
+  const ranges = acceptHeader
+    .split(",")
+    .map((part) => (part.split(";")[0] ?? "").trim().toLowerCase())
+    .filter((part) => part.length > 0);
+  if (ranges.length === 0) {
+    return true;
+  }
+  return ranges.some(
+    (range) =>
+      range === "*/*" ||
+      range === "application/*" ||
+      range === "application/json" ||
+      range === "text/event-stream"
+  );
+}
+
+function validateMcpAlignmentHeaders(
+  rawHeaders: readonly string[],
+  msg: Record<string, unknown>,
+  toolCallName: string | null,
+  rawArgs: Record<string, unknown> | null
+): string | null {
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    const key = (rawHeaders[i] ?? "").toLowerCase();
+    const val = rawHeaders[i + 1] ?? "";
+    if (!key.startsWith("mcp-")) {
+      continue;
+    }
+    if (/[\r\n]/.test(val)) {
+      return `Header '${key}' contains forbidden control characters.`;
+    }
+    if (key === "mcp-method" && typeof msg["method"] === "string" && val.trim() !== msg["method"]) {
+      return "Header 'Mcp-Method' does not match JSON-RPC method.";
+    }
+    if (key === "mcp-name" && toolCallName !== null && val.trim() !== toolCallName) {
+      return "Header 'Mcp-Name' does not match tools/call tool name.";
+    }
+    if (key.startsWith("mcp-param-") && rawArgs !== null) {
+      const paramName = key.slice("mcp-param-".length);
+      if (!paramName) {
+        return "Malformed 'Mcp-Param-' header name.";
+      }
+      const matchedKey = Object.keys(rawArgs).find((k) => k.toLowerCase() === paramName);
+      if (matchedKey === undefined || String(rawArgs[matchedKey]) !== val.trim()) {
+        return `Header '${key}' does not match tools/call argument.`;
+      }
+    }
+  }
+  return null;
+}
+
 export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
   const {
     config,
@@ -291,6 +426,25 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     welcomeEmailSender,
     isReady = () => true,
   } = deps;
+  const publicBaseParsed = new URL(config.PUBLIC_BASE_URL);
+  const allowedHosts = new Set<string>([publicBaseParsed.hostname.toLowerCase()]);
+  if (config.ALLOWED_HOSTS) {
+    for (const rawEntry of config.ALLOWED_HOSTS.split(",")) {
+      const normalized = normalizeHostHeader(rawEntry);
+      if (normalized) {
+        allowedHosts.add(normalized);
+      }
+    }
+  }
+  const allowedOrigins = new Set<string>([publicBaseParsed.origin.toLowerCase()]);
+  if (config.ALLOWED_ORIGINS) {
+    for (const rawEntry of config.ALLOWED_ORIGINS.split(",")) {
+      const trimmed = rawEntry.trim();
+      if (trimmed) {
+        allowedOrigins.add(new URL(trimmed).origin.toLowerCase());
+      }
+    }
+  }
   const rateLimiter: IpRateLimiter | null =
     deps.rateLimits === false ? null : deps.rateLimiter ?? new InMemoryIpRateLimiter();
   const rateLimitConfig: UnauthenticatedRateLimitConfig = {
@@ -301,7 +455,8 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
   function enforceRateLimit(
     req: IncomingMessage,
     res: ServerResponse,
-    bucket: "mcp_discovery" | "checkout_success" | "public_pages"
+    bucket: "mcp_discovery" | "checkout_success" | "public_pages",
+    edgeVerified: boolean = false
   ): boolean {
     if (!rateLimiter) {
       return true;
@@ -314,7 +469,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
           : rateLimitConfig.publicPagesPerMinute;
     const decision = rateLimiter.check(
       bucket,
-      extractClientIp(req),
+      extractClientIp(req, { trustEdgeHeaders: edgeVerified }),
       maxRequests,
       rateLimitConfig.windowMs
     );
@@ -440,12 +595,55 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
     const pathname = parsedUrl.pathname;
     const method = (req.method ?? "GET").toUpperCase();
+    const edgeVerified = Boolean(
+      config.EDGE_ORIGIN_SECRET && hasValidEdgeSecret(req, config.EDGE_ORIGIN_SECRET)
+    );
+
+    const rawHostHeaders = extractRawHeaderValues(req.rawHeaders, "host");
+    if (rawHostHeaders.length > 1) {
+      applySecurityHeaders(res, { noStore: true });
+      sendJson(res, 403, { error: "forbidden_host", message: "Duplicate Host headers are forbidden." });
+      return;
+    }
+    if (rawHostHeaders.length === 1) {
+      const normalizedHost = normalizeHostHeader(rawHostHeaders[0]!);
+      const isTrustedHost =
+        normalizedHost !== null &&
+        (allowedHosts.has(normalizedHost) ||
+          (isLoopbackHost(normalizedHost) &&
+            (config.NODE_ENV !== "production" || isLoopbackRemote(req))) ||
+          (normalizedHost.endsWith(".run.app") &&
+            (edgeVerified || pathname === "/health" || pathname === "/ready")));
+      if (!isTrustedHost) {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 403, { error: "forbidden_host", message: "Untrusted Host header." });
+        return;
+      }
+    }
+
+    const rawForwardedHost = req.headers["x-forwarded-host"];
+    if (rawForwardedHost !== undefined) {
+      const rawFwdValue = Array.isArray(rawForwardedHost) ? rawForwardedHost[0] : rawForwardedHost;
+      const firstFwdSegment = rawFwdValue?.split(",")[0] ?? "";
+      const normalizedFwdHost = normalizeHostHeader(firstFwdSegment);
+      const isTrustedFwdHost =
+        normalizedFwdHost !== null &&
+        (allowedHosts.has(normalizedFwdHost) ||
+          (isLoopbackHost(normalizedFwdHost) &&
+            config.NODE_ENV !== "production" &&
+            isLoopbackRemote(req)));
+      if (!isTrustedFwdHost) {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 403, { error: "forbidden_host", message: "Untrusted X-Forwarded-Host header." });
+        return;
+      }
+    }
 
     if (
       config.EDGE_ORIGIN_SECRET &&
       pathname !== "/health" &&
       pathname !== "/ready" &&
-      !hasValidEdgeSecret(req, config.EDGE_ORIGIN_SECRET)
+      !edgeVerified
     ) {
       applySecurityHeaders(res, { noStore: true });
       sendJson(res, 403, {
@@ -455,13 +653,41 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       return;
     }
 
+    const rawOriginValues = extractRawHeaderValues(req.rawHeaders, "origin");
+    if (
+      rawOriginValues.length > 0 &&
+      (pathname === "/mcp" || (method === "POST" && pathname !== "/webhooks/stripe"))
+    ) {
+      const firstOrigin = rawOriginValues[0]?.trim() ?? "";
+      let originTrusted = false;
+      if (rawOriginValues.length === 1 && firstOrigin.length > 0 && firstOrigin !== "null") {
+        let parsedOrigin: URL | null = null;
+        if (URL.canParse(firstOrigin)) {
+          parsedOrigin = new URL(firstOrigin);
+        }
+        if (parsedOrigin !== null) {
+          const originStr = parsedOrigin.origin.toLowerCase();
+          originTrusted =
+            allowedOrigins.has(originStr) ||
+            (config.NODE_ENV !== "production" &&
+              isLoopbackRemote(req) &&
+              isLoopbackHost(parsedOrigin.hostname.toLowerCase()));
+        }
+      }
+      if (!originTrusted) {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 403, { error: "forbidden_origin", message: "Untrusted Origin header." });
+        return;
+      }
+    }
+
     if (pathname === "/") {
       if (method !== "GET" && method !== "HEAD") {
         applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res, { contentSecurityPolicy: LANDING_PAGE_CSP });
@@ -479,7 +705,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res, { contentSecurityPolicy: PRIVACY_PAGE_CSP });
@@ -497,7 +723,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res, { contentSecurityPolicy: LEGAL_PAGE_CSP });
@@ -520,7 +746,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res, { contentSecurityPolicy: STATUS_PAGE_CSP });
@@ -565,7 +791,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     if (pathname === "/try" || pathname === "/uk-cbam-2027") {
       const csp = pathname === "/uk-cbam-2027" ? CBAM_PAGE_CSP : PLAYGROUND_PAGE_CSP;
       if (method === "GET" || method === "HEAD") {
-        if (!enforceRateLimit(req, res, "public_pages")) {
+        if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
           return;
         }
         applySecurityHeaders(res, { contentSecurityPolicy: csp });
@@ -598,6 +824,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       }
       await handleMeteredBrowserForm(req, res, {
         csp,
+        edgeVerified,
         parseForm: pathname === "/uk-cbam-2027" ? parseCbamFormParams : parsePlaygroundFormParams,
         renderPage: (state, formValues) => {
           const meta = snapshotStore.getMetadata();
@@ -665,6 +892,24 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       return;
     }
 
+    if (pathname === "/.well-known/security.txt" || pathname === "/mcp/.well-known/security.txt") {
+      if (method !== "GET" && method !== "HEAD") {
+        applySecurityHeaders(res, { noStore: true });
+        sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
+        return;
+      }
+      applySecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Content-Length", String(SECURITY_TXT_BYTES.byteLength));
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.end(method === "HEAD" ? undefined : SECURITY_TXT_BYTES);
+      return;
+    }
+
     if (pathname === "/health") {
       applySecurityHeaders(res, { noStore: true });
       if (method !== "GET") {
@@ -710,7 +955,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res);
@@ -723,6 +968,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/webhooks/stripe") {
+      enforceStrictNoStoreResponse(res);
       applySecurityHeaders(res, { noStore: true });
       if (method !== "POST") {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
@@ -779,12 +1025,13 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/checkout/success") {
+      enforceStrictNoStoreResponse(res);
       if (method !== "GET" && method !== "HEAD") {
         applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "checkout_success")) {
+      if (!enforceRateLimit(req, res, "checkout_success", edgeVerified)) {
         return;
       }
       const sessionId = parsedUrl.searchParams.get("session_id")?.trim() ?? "";
@@ -823,7 +1070,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res);
@@ -836,16 +1083,21 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/checkout") {
+      enforceStrictNoStoreResponse(res);
       const requestedPlan = parsedUrl.searchParams.get("plan");
       const plan: CheckoutPlan = requestedPlan === "credit_pack" ? "credit_pack" : "pro_monthly";
       const cancelled = parsedUrl.searchParams.get("cancelled") === "1";
+      const checkoutCsp = buildCheckoutPageCsp(config);
+      const turnstileProps = config.TURNSTILE_SITE_KEY
+        ? { turnstileSiteKey: config.TURNSTILE_SITE_KEY }
+        : {};
 
       if (method === "GET" || method === "HEAD") {
-        if (!enforceRateLimit(req, res, "public_pages")) {
+        if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
           return;
         }
-        applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
-        const html = renderCheckoutGatePage({ config, plan, cancelled });
+        applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: checkoutCsp });
+        const html = renderCheckoutGatePage({ config, plan, cancelled, ...turnstileProps });
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(method === "HEAD" ? undefined : html);
@@ -857,10 +1109,10 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD, POST" });
         return;
       }
-      if (!enforceRateLimit(req, res, "checkout_success")) {
+      if (!enforceRateLimit(req, res, "checkout_success", edgeVerified)) {
         return;
       }
-      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
+      applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: checkoutCsp });
       const contentType = (req.headers["content-type"] ?? "").toLowerCase();
       if (!contentType.startsWith("application/x-www-form-urlencoded")) {
         sendJson(res, 415, {
@@ -886,6 +1138,31 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       const params = new URLSearchParams(rawBytes.toString("utf8"));
       const postPlan: CheckoutPlan =
         params.get("plan")?.trim() === "credit_pack" ? "credit_pack" : "pro_monthly";
+
+      if (config.TURNSTILE_SECRET_KEY) {
+        const turnstileToken = params.get("cf-turnstile-response") ?? "";
+        const turnstileResult = await verifyTurnstileToken({
+          secretKey: config.TURNSTILE_SECRET_KEY,
+          token: turnstileToken,
+          remoteIp: extractClientIp(req, { trustEdgeHeaders: edgeVerified }),
+          expectedHostname: publicBaseParsed.hostname,
+        });
+        if (!turnstileResult.ok) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.end(
+            renderCheckoutGatePage({
+              config,
+              plan: postPlan,
+              errorMessage:
+                "Human verification (Turnstile) failed or timed out. Please complete the verification check and submit again.",
+              ...turnstileProps,
+            })
+          );
+          return;
+        }
+      }
+
       const attested = params.get("b2b_attestation")?.trim() === "confirmed";
       if (!attested) {
         res.statusCode = 400;
@@ -896,6 +1173,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             plan: postPlan,
             errorMessage:
               "You must confirm the B2B attestation, renewal disclosure, and legal terms before proceeding to checkout.",
+            ...turnstileProps,
           })
         );
         return;
@@ -905,6 +1183,22 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       const priceId =
         postPlan === "pro_monthly" ? config.STRIPE_PRO_PRICE_ID : config.STRIPE_CREDIT_PACK_PRICE_ID;
       const attestedAtUtc = new Date().toISOString();
+      const clientReferenceId = `b2b_attested_${Date.now()}`;
+      if (apiKeyStore?.recordCheckoutConsent) {
+        const uaHeader = req.headers["user-agent"];
+        await apiKeyStore.recordCheckoutConsent({
+          plan: postPlan,
+          attestedAtUtc,
+          ipHash: hashClientIpDaily(
+            extractClientIp(req, { trustEdgeHeaders: edgeVerified }),
+            attestedAtUtc.slice(0, 10),
+            config.SANDBOX_IP_PEPPER
+          ),
+          attestationVersion: "b2b_arl_2026_v1",
+          clientReferenceId,
+          userAgentPreview: sanitizePreview64(typeof uaHeader === "string" ? uaHeader : ""),
+        });
+      }
 
       if (priceId && (deps.createCheckoutSession || webhookStripeClient)) {
         const successUrl = `${publicOrigin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`;
@@ -923,8 +1217,9 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
                 line_items: [{ price: priceId, quantity: 1 }],
                 success_url: successUrl,
                 cancel_url: cancelUrl,
+                client_reference_id: clientReferenceId,
                 metadata: {
-                  app: "tradecheck",
+                  app: "tariffbench",
                   tier: postPlan,
                   b2b_attestation: "true",
                   b2b_attested_at_utc: attestedAtUtc,
@@ -949,7 +1244,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
       const redirectDest = new URL(paymentLinkRaw);
-      redirectDest.searchParams.set("client_reference_id", `b2b_attested_${Date.now()}`);
+      redirectDest.searchParams.set("client_reference_id", clientReferenceId);
       res.statusCode = 303;
       res.setHeader("Location", redirectDest.toString());
       res.end();
@@ -957,12 +1252,13 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/billing") {
+      enforceStrictNoStoreResponse(res);
       if (method !== "GET" && method !== "HEAD") {
         applySecurityHeaders(res, { noStore: true });
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, HEAD" });
         return;
       }
-      if (!enforceRateLimit(req, res, "public_pages")) {
+      if (!enforceRateLimit(req, res, "public_pages", edgeVerified)) {
         return;
       }
       applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
@@ -974,12 +1270,13 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/billing/portal") {
+      enforceStrictNoStoreResponse(res);
       applySecurityHeaders(res, { noStore: true, contentSecurityPolicy: BILLING_PAGE_CSP });
       if (method !== "POST") {
         sendJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
         return;
       }
-      if (!enforceRateLimit(req, res, "checkout_success")) {
+      if (!enforceRateLimit(req, res, "checkout_success", edgeVerified)) {
         return;
       }
       const contentType = (req.headers["content-type"] ?? "").toLowerCase();
@@ -1070,6 +1367,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     }
 
     if (pathname === "/mcp") {
+      enforceStrictNoStoreResponse(res);
       applySecurityHeaders(res, { noStore: true });
       if (method === "GET") {
         if (prefersHtmlResponse(req.headers.accept) && config.STRIPE_CHECKOUT_URL) {
@@ -1086,11 +1384,22 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
 
-      const contentType = (req.headers["content-type"] ?? "").toLowerCase();
-      if (!contentType.startsWith("application/json")) {
+      const rawContentType = req.headers["content-type"] ?? "";
+      const mediaType = (rawContentType.split(";")[0] ?? "").trim().toLowerCase();
+      if (mediaType !== "application/json") {
         sendJson(res, 415, {
           error: "unsupported_media_type",
           message: "POST /mcp requires Content-Type: application/json.",
+        });
+        return;
+      }
+
+      const acceptAllowsMcp = isAcceptableMcpAcceptHeader(req.headers.accept);
+      const acceptPrefersHtml = prefersHtmlResponse(req.headers.accept);
+      if (!acceptAllowsMcp && !acceptPrefersHtml) {
+        sendJson(res, 406, {
+          error: "not_acceptable",
+          message: "Accept header must permit application/json or text/event-stream.",
         });
         return;
       }
@@ -1113,7 +1422,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
       try {
         parsedBody = JSON.parse(rawBytes.toString("utf8")) as unknown;
       } catch {
-        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+        if (!enforceRateLimit(req, res, "mcp_discovery", edgeVerified)) {
           return;
         }
         sendJson(res, 400, {
@@ -1124,21 +1433,92 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
 
-      if (Array.isArray(parsedBody)) {
-        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+      if (typeof parsedBody !== "object" || parsedBody === null || Array.isArray(parsedBody)) {
+        if (!enforceRateLimit(req, res, "mcp_discovery", edgeVerified)) {
           return;
         }
         sendJson(res, 400, {
           jsonrpc: "2.0",
           id: null,
-          error: { code: -32600, message: "JSON-RPC batch requests are not supported." },
+          error: {
+            code: -32600,
+            message: Array.isArray(parsedBody)
+              ? "JSON-RPC batch requests are not supported."
+              : "JSON-RPC payload must be a JSON object.",
+          },
+        });
+        return;
+      }
+
+      const rpcMsg = parsedBody as Record<string, unknown>;
+      if (typeof rpcMsg["method"] !== "string" && ("result" in rpcMsg || "error" in rpcMsg)) {
+        sendJson(res, 400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: "Client JSON-RPC responses are not accepted on POST /mcp.",
+          },
         });
         return;
       }
 
       const toolCallName = extractToolCallName(parsedBody);
+      const rawParams = rpcMsg["params"];
+      const rawArgsObj =
+        toolCallName !== null &&
+        typeof rawParams === "object" &&
+        rawParams !== null &&
+        !Array.isArray(rawParams) &&
+        typeof (rawParams as Record<string, unknown>)["arguments"] === "object" &&
+        (rawParams as Record<string, unknown>)["arguments"] !== null &&
+        !Array.isArray((rawParams as Record<string, unknown>)["arguments"])
+          ? ((rawParams as Record<string, unknown>)["arguments"] as Record<string, unknown>)
+          : {};
+
+      const mcpHeaderError = validateMcpAlignmentHeaders(
+        req.rawHeaders,
+        rpcMsg,
+        toolCallName,
+        toolCallName !== null ? rawArgsObj : null
+      );
+      if (mcpHeaderError !== null) {
+        sendJson(res, 400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: mcpHeaderError },
+        });
+        return;
+      }
+
+      const isNotification =
+        typeof rpcMsg["method"] === "string" &&
+        (!Object.prototype.hasOwnProperty.call(rpcMsg, "id") || rpcMsg["id"] === undefined);
+      if (isNotification) {
+        if (!enforceRateLimit(req, res, "mcp_discovery", edgeVerified)) {
+          return;
+        }
+        if (!acceptAllowsMcp) {
+          sendJson(res, 406, {
+            error: "not_acceptable",
+            message: "Accept header must permit application/json or text/event-stream.",
+          });
+          return;
+        }
+        res.statusCode = 202;
+        res.end();
+        return;
+      }
+
       if (toolCallName === null) {
-        if (!enforceRateLimit(req, res, "mcp_discovery")) {
+        if (!acceptAllowsMcp) {
+          sendJson(res, 406, {
+            error: "not_acceptable",
+            message: "Accept header must permit application/json or text/event-stream.",
+          });
+          return;
+        }
+        if (!enforceRateLimit(req, res, "mcp_discovery", edgeVerified)) {
           return;
         }
       }
@@ -1149,7 +1529,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
           typeof rawId === "string" || typeof rawId === "number" || rawId === null ? rawId : null;
 
         if (!toolCallName || !registry.has(toolCallName)) {
-          if (!enforceRateLimit(req, res, "mcp_discovery")) {
+          if (!enforceRateLimit(req, res, "mcp_discovery", edgeVerified)) {
             return;
           }
           sendJson(res, 404, {
@@ -1157,7 +1537,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             id: reqId,
             error: {
               code: -32602,
-              message: `Unknown deterministic tool '${toolCallName}'.`,
+              message: `Unknown deterministic tool '${sanitizePreview64(toolCallName)}'.`,
             },
           });
           return;
@@ -1180,6 +1560,13 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         const rawArgs = params["arguments"] ?? {};
         const validation = tool.inputSchema.safeParse(rawArgs);
         if (!validation.success) {
+          const firstIssue = validation.error.issues[0];
+          const issuePointer = firstIssue ? `/${firstIssue.path.join("/")}` : "/";
+          const safeMessage = formatSafeValidationError(
+            "invalid_arguments",
+            issuePointer,
+            firstIssue?.message ?? "Invalid tool arguments."
+          );
           sendJson(res, 200, {
             jsonrpc: "2.0",
             id: reqId,
@@ -1190,7 +1577,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
                   type: "text",
                   text: JSON.stringify({
                     error: validation.error.name,
-                    message: validation.error.message,
+                    message: safeMessage,
                   }),
                 },
               ],
@@ -1209,6 +1596,10 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
             priceUsd: tool.priceUsd,
             requestSha256,
             snapshotSha256: snapshotStore.getMetadata().sqliteSha256,
+            method,
+            path: pathname,
+            argumentsObj: validation.data as Record<string, unknown>,
+            edgeVerified,
             signal: controller.signal,
             ...(toolPrecheck ? { precheck: () => toolPrecheck(validation.data) } : {}),
           });
@@ -1237,7 +1628,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
                   ],
                 },
               },
-              { "X-TradeCheck-Billed": "false" }
+              { "X-Tariffbench-Billed": "false" }
             );
             return;
           }
@@ -1264,6 +1655,14 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
         return;
       }
 
+      if (!acceptAllowsMcp) {
+        sendJson(res, 406, {
+          error: "not_acceptable",
+          message: "Accept header must permit application/json or text/event-stream.",
+        });
+        return;
+      }
+
       const accept = req.headers.accept ?? "";
       if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
         req.headers.accept = "application/json, text/event-stream";
@@ -1282,6 +1681,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
     res: ServerResponse,
     options: {
       readonly csp: string;
+      readonly edgeVerified: boolean;
       readonly parseForm: (params: URLSearchParams) => {
         readonly toolName: string;
         readonly rawArgs: Record<string, unknown>;
@@ -1346,7 +1746,7 @@ export function createPaidMcpHttpServer(deps: PaidMcpServerDeps): Server {
           try {
             const toolPrecheck = tool.precheck;
             const trial = await freeTrialStore.consumeTrialCall({
-              clientIp: extractClientIp(req),
+              clientIp: extractClientIp(req, { trustEdgeHeaders: options.edgeVerified }),
               toolName,
               priceUsd: tool.priceUsd,
               dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,

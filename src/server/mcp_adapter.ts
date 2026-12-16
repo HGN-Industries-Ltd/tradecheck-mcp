@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -8,7 +9,16 @@ import {
 import { ZodError, z } from "zod";
 import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import { SnapshotMissError } from "../storage/snapshot_store.js";
-import { DeterministicToolRegistry, ToolNotFoundError } from "../tools/registry.js";
+import {
+  canonicalizeJson,
+  formatSafeValidationError,
+  sanitizePreview64,
+} from "../tools/error_sanitizer.js";
+import {
+  DeterministicToolRegistry,
+  ToolNotFoundError,
+  type ToolDescriptor,
+} from "../tools/registry.js";
 
 function toMcpInputSchema(schema: Record<string, unknown>): {
   type: "object";
@@ -42,15 +52,8 @@ const mcpToolCatalogCache = new WeakMap<
   { readonly toolCount: number; readonly tools: readonly CachedMcpToolDescriptor[] }
 >();
 
-export function getCachedMcpTools(
-  registry: DeterministicToolRegistry
-): readonly CachedMcpToolDescriptor[] {
-  const toolCount = registry.listNames().length;
-  const cached = mcpToolCatalogCache.get(registry);
-  if (cached && cached.toolCount === toolCount) {
-    return cached.tools;
-  }
-  const tools: CachedMcpToolDescriptor[] = registry.listTools().map((tool) => ({
+export function buildMcpToolDescriptor(tool: ToolDescriptor): CachedMcpToolDescriptor {
+  return {
     name: tool.name,
     title: tool.title,
     description: `[${tool.packId} | $${tool.priceUsd.toFixed(2)}/call] ${tool.description}`,
@@ -64,15 +67,41 @@ export function getCachedMcpTools(
       idempotentHint: tool.annotations.idempotentHint,
       openWorldHint: tool.annotations.openWorldHint,
     },
-  }));
+  };
+}
+
+export function getCachedMcpTools(
+  registry: DeterministicToolRegistry
+): readonly CachedMcpToolDescriptor[] {
+  const toolCount = registry.listNames().length;
+  const cached = mcpToolCatalogCache.get(registry);
+  if (cached && cached.toolCount === toolCount) {
+    return cached.tools;
+  }
+  const tools: CachedMcpToolDescriptor[] = registry.listTools().map(buildMcpToolDescriptor);
   mcpToolCatalogCache.set(registry, { toolCount, tools });
   return tools;
+}
+
+export function computeToolsListDigestFromDescriptors(
+  descriptors: readonly CachedMcpToolDescriptor[]
+): string {
+  const sortedTools = [...descriptors].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  );
+  return createHash("sha256")
+    .update(canonicalizeJson({ tools: sortedTools }), "utf8")
+    .digest("hex");
+}
+
+export function computeCanonicalToolsListDigest(registry: DeterministicToolRegistry): string {
+  return computeToolsListDigestFromDescriptors(getCachedMcpTools(registry));
 }
 
 export function createMcpServer(registry: DeterministicToolRegistry): Server {
   const server = new Server(
     {
-      name: "tradecheck-mcp",
+      name: "tariffbench-mcp",
       version: "0.2.1",
     },
     {
@@ -105,6 +134,20 @@ export function createMcpServer(registry: DeterministicToolRegistry): Server {
         error instanceof CurrencyMismatchError ||
         error instanceof ZodError
       ) {
+        let safeMessage: string;
+        if (error instanceof ZodError) {
+          const first = error.issues[0];
+          const pointer = first && first.path.length > 0 ? `/${first.path.join("/")}` : "/";
+          safeMessage = formatSafeValidationError(
+            first?.code ?? "invalid_input",
+            pointer,
+            first?.message ?? "schema_validation_failed"
+          );
+        } else if (error instanceof ToolNotFoundError) {
+          safeMessage = formatSafeValidationError("unknown_tool", "/params/name", name);
+        } else {
+          safeMessage = sanitizePreview64(error.message);
+        }
         return {
           isError: true,
           content: [
@@ -112,7 +155,7 @@ export function createMcpServer(registry: DeterministicToolRegistry): Server {
               type: "text",
               text: JSON.stringify({
                 error: error.name,
-                message: error.message,
+                message: safeMessage,
               }),
             },
           ],
@@ -139,11 +182,24 @@ export async function handleStatelessMcpRequest(
     enableJsonResponse: true,
   });
 
-  res.on("close", () => {
+  let closed = false;
+  const closeOnce = (): void => {
+    if (closed) {
+      return;
+    }
+    closed = true;
     void transport.close();
     void server.close();
-  });
+  };
 
-  await server.connect(transport);
-  await transport.handleRequest(req, res, parsedBody);
+  res.on("close", closeOnce);
+
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res, parsedBody);
+  } finally {
+    if (res.writableEnded || res.destroyed || res.closed) {
+      closeOnce();
+    }
+  }
 }

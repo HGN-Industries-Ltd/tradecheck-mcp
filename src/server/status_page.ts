@@ -7,6 +7,7 @@ import type { AppConfig } from "../config.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
 import { LANDING_PAGE_CSP, LANDING_PAGE_CSS, escapeHtml } from "./landing_page.js";
+import { computeCanonicalToolsListDigest } from "./mcp_adapter.js";
 import { COMPANY_INFO, renderSiteFooter, renderTopNav } from "./site_chrome.js";
 
 export const STATUS_PAGE_CSS = LANDING_PAGE_CSS;
@@ -35,6 +36,7 @@ export function renderStatusPage(
 ): string {
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const tools = registry.listTools();
+  const toolsListSha256 = computeCanonicalToolsListDigest(registry);
   const previewCount = tools.filter((tool) => tool.coverageTier === "preview_sample").length;
   const productionCount = tools.length - previewCount;
   const stateLabel = isReady ? "Operational" : "Draining";
@@ -82,8 +84,8 @@ export function renderStatusPage(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Service Status — TradeCheck MCP by ${COMPANY_INFO.legalName}</title>
-  <meta name="description" content="Live operational status, SHA-256 verified SQLite snapshot telemetry, dataset row counts, and active compliance packs for TradeCheck MCP.">
+  <title>Service Status — Tariffbench MCP by ${COMPANY_INFO.legalName}</title>
+  <meta name="description" content="Live operational status, SHA-256 verified SQLite snapshot telemetry, dataset row counts, and active compliance packs for Tariffbench MCP.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/status">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
@@ -95,7 +97,7 @@ export function renderStatusPage(
     ${renderTopNav("/status")}
     <header>
       <div class="${eyebrowClass}">${stateLabel} &middot; Zero-LLM Deterministic Fast Path &middot; ${escapeHtml(config.GCP_REGION)}</div>
-      <h1>TradeCheck MCP Service Status</h1>
+      <h1>Tariffbench MCP Service Status</h1>
       <p class="lead">Real-time health, cryptographic SQLite snapshot telemetry, and statutory dataset coverage for <code>${escapeHtml(baseUrl)}</code>.</p>
     </header>
 
@@ -126,6 +128,8 @@ export function renderStatusPage(
         <div class="card">
           <p class="rail-detail">Schema version <code class="mono">${escapeHtml(snapshot.schemaVersion)}</code> &middot; Verified SHA-256 checksum:</p>
           <pre><code>${escapeHtml(snapshot.sqliteSha256)}</code></pre>
+          <p class="rail-detail">Canonical <code>tools/list</code> SHA-256 digest:</p>
+          <pre><code>${escapeHtml(toolsListSha256)}</code></pre>
         </div>
       </section>
 

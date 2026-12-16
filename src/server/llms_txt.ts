@@ -11,6 +11,10 @@ import {
 import type { AppConfig } from "../config.js";
 import type { SnapshotManifest } from "../storage/snapshot_store.js";
 import type { DeterministicToolRegistry } from "../tools/registry.js";
+import {
+  buildMcpToolDescriptor,
+  computeToolsListDigestFromDescriptors,
+} from "./mcp_adapter.js";
 
 function extractRequiredFields(schema: unknown): string[] {
   if (typeof schema === "object" && schema !== null && "required" in schema) {
@@ -51,6 +55,8 @@ export function renderLlmsTxt(
     return existing.rendered;
   }
 
+  const tools = registry.listTools();
+  const toolsListSha256 = computeToolsListDigestFromDescriptors(tools.map(buildMcpToolDescriptor));
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const tryTrialSuffix =
     config.FREE_TRIAL_DAILY_LIMIT > 0
@@ -58,7 +64,7 @@ export function renderLlmsTxt(
       : "";
   const rc = snapshot.rowCounts ?? {};
   const lines: string[] = [
-    "# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server",
+    "# Tariffbench MCP — Deterministic UK & Global Trade Compliance MCP Server",
     "",
     "> Operated by HGN Industries Ltd (Registered in Scotland, Company No. SC910709). 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.",
     "",
@@ -70,6 +76,7 @@ export function renderLlmsTxt(
     `- **Snapshot Schema:** ${snapshot.schemaVersion}`,
     `- **Snapshot Built (UTC):** ${snapshot.builtAtUtc}`,
     `- **Snapshot SHA-256:** ${snapshot.sqliteSha256}`,
+    `- **Tools List SHA-256:** ${toolsListSha256}`,
     "",
     "## Dataset Coverage",
     `- **Production Datasets (Live Full Coverage):** UK CBAM 2027 HMRC CN Rules (${rc["cbam_cn_rules"] ?? 0} rows), UK FCDO & US OFAC Sanctions (${rc["sanctions_entries"] ?? 0} entries / ${rc["sanctions_aliases"] ?? 0} aliases), AML Country & Corridor Risk (${rc["aml_country_risk"] ?? 0} countries), Dual-Use Export Control (${rc["export_control_entries"] ?? 0} entries / ${rc["export_control_cn_correlations"] ?? 0} CN correlations), OpenAPI 3.1 & NHS FHIR UK Core (${rc["validation_rule_packs"] ?? 0} rule packs), England GPDO Statutory Rules (${rc["gpdo_statutory_rules"] ?? 0} classes).`,
@@ -136,7 +143,7 @@ export function renderLlmsTxt(
   }
   if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
     rails.push(
-      `- **Free Trial Sandbox (No Card Required):** Send \`Authorization: Bearer tradecheck_trial\` for up to ${config.FREE_TRIAL_DAILY_LIMIT} free single-item tool calls/day per IP (< $0.50 tools only). Unauthenticated \`tools/call\` requests always return standard HTTP 402 challenges for x402 & Stripe MPP agents.`
+      `- **Free Trial Sandbox (No Card Required):** Send \`Authorization: Bearer tariffbench_trial\` for up to ${config.FREE_TRIAL_DAILY_LIMIT} free single-item tool calls/day per IP (< $0.50 tools only). Unauthenticated \`tools/call\` requests always return standard HTTP 402 challenges for x402 & Stripe MPP agents.`
     );
   }
   if (config.MCP_MARKETPLACE_API_KEY) {
@@ -151,7 +158,7 @@ export function renderLlmsTxt(
   }
   lines.push(...rails, "", "## Deterministic Tools");
 
-  for (const tool of registry.listTools()) {
+  for (const tool of tools) {
     const required = getCachedRequiredFields(tool.inputSchema);
     const reqSummary = required.length > 0 ? required.join(", ") : "see tools/list schema";
     lines.push(

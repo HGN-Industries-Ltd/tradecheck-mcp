@@ -91,7 +91,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(health.status).toBe(200);
     expect(health.headers.get("x-content-type-options")).toBe("nosniff");
     expect(health.headers.get("x-frame-options")).toBe("DENY");
-    expect(health.headers.get("cache-control")).toBe("no-store");
+    expect(health.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const healthJson = (await health.json()) as { status: string; toolCount: number };
     expect(healthJson.status).toBe("ok");
     expect(healthJson.toolCount).toBe(srv.registry.listTools().length);
@@ -132,7 +132,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(csp).toContain("style-src 'sha256-");
     expect(csp).not.toContain("unsafe-inline");
     const html = await home.text();
-    expect(html).toContain("TradeCheck MCP");
+    expect(html).toContain("Tariffbench MCP");
     expect(html).toContain("tariff_lookup_batch");
     expect(html).toContain("/llms.txt");
 
@@ -261,7 +261,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       result: { serverInfo: { name: string; version: string } };
     };
     expect(initJson.result.serverInfo).toEqual({
-      name: "tradecheck-mcp",
+      name: "tariffbench-mcp",
       version: "0.2.1",
     });
 
@@ -612,7 +612,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     expect(svgRes.headers.get("content-type")).toContain("image/svg+xml");
     const svgText = await svgRes.text();
     expect(svgText).toContain("<svg");
-    expect(svgText).toContain('aria-label="TradeCheck MCP"');
+    expect(svgText).toContain('aria-label="Tariffbench MCP"');
     expect(svgText).not.toContain("<script");
 
     const favRes = await fetch(`${srv.baseUrl}/favicon.ico`);
@@ -753,7 +753,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     const postRes = await fetch(`${srv.baseUrl}/status`, { method: "POST" });
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get("allow")).toBe("GET, HEAD");
-    expect(postRes.headers.get("cache-control")).toBe("no-store");
+    expect(postRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
   });
 
   it.each([
@@ -828,7 +828,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     const postRes = await fetch(`${srv.baseUrl}${path}`, { method: "POST" });
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get("allow")).toBe("GET, HEAD");
-    expect(postRes.headers.get("cache-control")).toBe("no-store");
+    expect(postRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
   });
 
   it("handles POST /webhooks/stripe and GET/HEAD /checkout/success with strict methods, validation, CSP, no-store, and one-time key reveal", async () => {
@@ -913,7 +913,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     const sessionId = "cs_test_httpflow_1234567890";
     const pendingRes = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
     expect(pendingRes.status).toBe(200);
-    expect(pendingRes.headers.get("cache-control")).toBe("no-store");
+    expect(pendingRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     expect(pendingRes.headers.get("content-security-policy")).toContain("style-src 'sha256-");
     expect(await pendingRes.text()).toContain('<meta http-equiv="refresh" content="3">');
 
@@ -957,12 +957,12 @@ describe("PaidMCP Streamable HTTP server", () => {
       method: "HEAD",
     });
     expect(headRes.status).toBe(200);
-    expect(headRes.headers.get("cache-control")).toBe("no-store");
+    expect(headRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
 
     // First GET reveals key once
     const firstGet = await fetch(`${srv.baseUrl}/checkout/success?session_id=${sessionId}`);
     expect(firstGet.status).toBe(200);
-    expect(firstGet.headers.get("cache-control")).toBe("no-store");
+    expect(firstGet.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const firstHtml = await firstGet.text();
     expect(firstHtml).toContain(provisionedKey);
 
@@ -1015,7 +1015,7 @@ describe("PaidMCP Streamable HTTP server", () => {
     for (const runCheck of rejectedChecks) {
       const res = await runCheck();
       expect(res.status).toBe(403);
-      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
       expect(await res.json()).toEqual({
         error: "forbidden_direct_origin",
         message: "Direct origin access is forbidden.",
@@ -1050,7 +1050,7 @@ describe("PaidMCP Streamable HTTP server", () => {
 
     const readyRes = await fetch(`${srv.baseUrl}/ready`);
     expect(readyRes.status).toBe(200);
-    expect(readyRes.headers.get("cache-control")).toBe("no-store");
+    expect(readyRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     expect(await readyRes.json()).toMatchObject({
       status: "ready",
       snapshotSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -1060,13 +1060,13 @@ describe("PaidMCP Streamable HTTP server", () => {
     ready = false;
     const drainingRes = await fetch(`${srv.baseUrl}/ready`);
     expect(drainingRes.status).toBe(503);
-    expect(drainingRes.headers.get("cache-control")).toBe("no-store");
+    expect(drainingRes.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     expect(await drainingRes.json()).toEqual({ status: "not_ready", reason: "draining" });
 
     const methodNotAllowed = await fetch(`${srv.baseUrl}/ready`, { method: "POST" });
     expect(methodNotAllowed.status).toBe(405);
     expect(methodNotAllowed.headers.get("allow")).toBe("GET");
-    expect(methodNotAllowed.headers.get("cache-control")).toBe("no-store");
+    expect(methodNotAllowed.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
 
     for (const staticPath of ["/robots.txt", "/sitemap.xml", "/llms.txt"]) {
       const res405 = await fetch(`${srv.baseUrl}${staticPath}`, {
@@ -1074,7 +1074,7 @@ describe("PaidMCP Streamable HTTP server", () => {
         headers: { "X-Edge-Secret": "0123456789abcdef0123456789abcdef" },
       });
       expect(res405.status).toBe(405);
-      expect(res405.headers.get("cache-control")).toBe("no-store");
+      expect(res405.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     }
   });
 
@@ -1128,7 +1128,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       rmSync(ledgerDir, { recursive: true, force: true });
     });
 
-    // 1. Bearer API key + unknown tariff code -> 200 isError: true, X-TradeCheck-Billed: false, quota preserved
+    // 1. Bearer API key + unknown tariff code -> 200 isError: true, X-Tariffbench-Billed: false, quota preserved
     const bearerMiss = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
@@ -1143,7 +1143,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       }),
     });
     expect(bearerMiss.status).toBe(200);
-    expect(bearerMiss.headers.get("x-tradecheck-billed")).toBe("false");
+    expect(bearerMiss.headers.get("x-tariffbench-billed")).toBe("false");
     const bearerMissJson = (await bearerMiss.json()) as {
       result: { isError?: boolean; content: Array<{ text: string }> };
     };
@@ -1178,7 +1178,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       }),
     });
     expect(bearerCurrency.status).toBe(200);
-    expect(bearerCurrency.headers.get("x-tradecheck-billed")).toBe("false");
+    expect(bearerCurrency.headers.get("x-tariffbench-billed")).toBe("false");
     const bearerCurrencyJson = (await bearerCurrency.json()) as {
       result: { isError?: boolean; content: Array<{ text: string }> };
     };
@@ -1200,14 +1200,14 @@ describe("PaidMCP Streamable HTTP server", () => {
       }),
     });
     expect(bearerOk.status).toBe(200);
-    expect(bearerOk.headers.get("x-tradecheck-calls-remaining")).toBe("4");
+    expect(bearerOk.headers.get("x-tariffbench-calls-remaining")).toBe("4");
 
     // 2. Trial token via POST /mcp on unknown tariff code does not consume trial quota
     const trialMiss = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-Ip": "198.51.100.77",
       },
       body: JSON.stringify({
@@ -1218,7 +1218,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       }),
     });
     expect(trialMiss.status).toBe(200);
-    expect(trialMiss.headers.get("x-tradecheck-billed")).toBe("false");
+    expect(trialMiss.headers.get("x-tariffbench-billed")).toBe("false");
 
     // 3. Browser form POST /try with unknown tariff code renders validation_error and preserves all 2 trial calls
     const formMiss = await fetch(`${baseUrl}/try`, {
@@ -1238,7 +1238,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer tradecheck_trial",
+        Authorization: "Bearer tariffbench_trial",
         "X-Real-Ip": "198.51.100.77",
       },
       body: JSON.stringify({
@@ -1249,7 +1249,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       }),
     });
     expect(trialOk.status).toBe(200);
-    expect(trialOk.headers.get("x-tradecheck-trial-remaining")).toBe("1");
+    expect(trialOk.headers.get("x-tariffbench-trial-remaining")).toBe("1");
   });
 
   it("rate limits unauthenticated discovery, public pages, and /checkout/success with 429 Retry-After without throttling tools/call", async () => {
@@ -1291,7 +1291,7 @@ describe("PaidMCP Streamable HTTP server", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
     });
     expect(throttledList.status).toBe(429);
-    expect(throttledList.headers.get("cache-control")).toBe("no-store");
+    expect(throttledList.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     expect(Number(throttledList.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
 
     // Paid tools/call on the same IP is NOT blocked by the unauthenticated discovery bucket

@@ -1,5 +1,5 @@
 {
-  "name": "tradecheck-mcp",
+  "name": "tariffbench-mcp",
   "version": "0.2.1",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -20,9 +20,10 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "mppx": "^0.22.1",
+    "mppx": "^0.23.5",
     "nodemailer": "^10.6.2",
-    "stripe": "^23.2.0",
+    "re2": "^1.27.2",
+    "stripe": "^23.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

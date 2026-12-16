@@ -10,8 +10,8 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy Policy — TradeCheck MCP by ${COMPANY_INFO.legalName}</title>
-  <meta name="description" content="UK GDPR & DUAA 2025 Privacy Policy, verified transatlantic subprocessors, zero-tracking notice, and data protection complaints procedure for TradeCheck MCP (${CORPORATE_DISCLOSURE}).">
+  <title>Privacy Policy — Tariffbench MCP by ${COMPANY_INFO.legalName}</title>
+  <meta name="description" content="UK GDPR & DUAA 2025 Privacy Policy, verified transatlantic subprocessors, zero-tracking notice, and data protection complaints procedure for Tariffbench MCP (${CORPORATE_DISCLOSURE}).">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
   <style>${PRIVACY_PAGE_CSS}</style>
@@ -22,7 +22,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
     ${renderTopNav("/privacy")}
     <header>
       <div class="eyebrow">${COMPANY_INFO.legalName} &middot; UK GDPR &amp; DUAA 2025 Notice</div>
-      <h1>TradeCheck MCP Privacy Policy</h1>
+      <h1>Tariffbench MCP Privacy Policy</h1>
       <p class="lead">Effective 16 December 2026 &middot; Controller: ${CORPORATE_DISCLOSURE} for <code>https://mcp.hgn.industries</code>.</p>
     </header>
 
@@ -35,7 +35,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
 
       <section class="legal-section">
         <h2>2. Zero-LLM &amp; Stateless Tool Execution</h2>
-        <p>TradeCheck MCP executes every compliance lookup, tariff calculation, sanctions screen, CBAM calculation, and schema validation deterministically on a zero-LLM execution path hosted in Google Cloud Run (<code>europe-west2</code>, London, United Kingdom).</p>
+        <p>Tariffbench MCP executes every compliance lookup, tariff calculation, sanctions screen, CBAM calculation, and schema validation deterministically on a zero-LLM execution path hosted in Google Cloud Run (<code>europe-west2</code>, London, United Kingdom).</p>
         <ul>
           <li>Tool arguments submitted to <code>POST /mcp</code> are evaluated strictly in memory against read-only statutory SQLite snapshots and are <strong>never sent to third-party LLM providers</strong> or used to train AI models.</li>
           <li>Raw tool request arguments and tool responses are not stored in our operational database or settlement ledger.</li>
@@ -45,7 +45,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
       <section class="legal-section">
         <h2>3. Personal Data Processed &amp; UK GDPR Lawful Bases</h2>
         <ul>
-          <li><strong>Free Sandbox (<code>/try</code>, <code>/uk-cbam-2027</code>, <code>Bearer tradecheck_trial</code>):</strong> No signup or personal account details are required. Daily quota enforcement and rate limiting store only a one-way cryptographic hash (<code>SHA-256</code>) of the client network identifier and daily counter. <em>Lawful basis:</em> Legitimate Interests (UK GDPR Art. 6(1)(f)) to prevent abuse and protect service availability.</li>
+          <li><strong>Free Sandbox (<code>/try</code>, <code>/uk-cbam-2027</code>, <code>Bearer tariffbench_trial</code>):</strong> No signup or personal account details are required. Daily quota enforcement and rate limiting store only a one-way cryptographic hash (<code>SHA-256</code>) of the client network identifier and daily counter. <em>Lawful basis:</em> Legitimate Interests (UK GDPR Art. 6(1)(f)) to prevent abuse and protect service availability.</li>
           <li><strong>Paid Bearer API Keys (Stripe Checkout):</strong> Payment card details are collected and processed solely by Stripe. ${COMPANY_INFO.legalName} receives your billing email address, invoice metadata, and Stripe Customer/Subscription identifiers to provision your <code>pmcp_live_</code> key, send onboarding emails, and manage quotas, renewals, refunds, or revocations in Google Cloud Firestore (<code>europe-west2</code>). Issued API keys are stored strictly as irreversible <code>SHA-256</code> hashes after one-time reveal. <em>Lawful basis:</em> Performance of a Contract (Art. 6(1)(b)) and Legal Obligation (Art. 6(1)(c)) for UK tax and accounting records.</li>
           <li><strong>Autonomous Agent Payments (x402 Base Mainnet USDC &amp; Stripe MPP):</strong> Settlement verification records zero-PII ledger entries consisting of timestamp, tool name, settled USD amount, payment rail, snapshot SHA-256, and request body SHA-256 hash. <em>Lawful basis:</em> Performance of a Contract (Art. 6(1)(b)) and Legitimate Interests (Art. 6(1)(f)).</li>
           <li><strong>Direct Support &amp; B2B Pilot Correspondence (<a href="mailto:${COMPANY_INFO.contactEmail}">${COMPANY_INFO.contactEmail}</a>):</strong> Email address, sender headers, and support correspondence details needed to resolve technical or billing requests. <em>Lawful basis:</em> Performance of a Contract (Art. 6(1)(b)) and Legitimate Interests (Art. 6(1)(f)).</li>
@@ -61,7 +61,7 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
           <li><strong>Resend (Transactional SMTP Relay):</strong> Delivers one-time API key onboarding emails to the billing address provided at Stripe Checkout. Executed Resend DPA; active EU-US DPF + UK Extension certification (verified Dec 2026).</li>
           <li><strong>On-Chain Public Networks (Opt-In x402 Only):</strong> Wallet addresses and USDC settlement transactions broadcast to Base Mainnet by third-party agents are inherently public on the blockchain ledger.</li>
           <li><strong>International Transfers &amp; UK Adequacy:</strong> Primary compute and persistence operate in London (<code>europe-west2</code>). Flows from the EEA to the UK rely on the European Commission <strong>EU-to-UK adequacy</strong> decision (valid through December 2031). Where US subprocessor transfers occur under the UK Data (Use and Access) Act 2025 (<strong>DUAA 2025</strong>) / UK GDPR, transfers rely on active EU-US <strong>Data Privacy Framework</strong> + UK Extension certifications, supplemented by our documented UK <strong>data protection test</strong> transfer risk assessment and dual-regime 2021 EU Standard Contractual Clauses + UK International Data Transfer Addendum (<strong>IDTA</strong>).</li>
-          <li><strong>Zero Non-Essential Cookies or Trackers (PECR Compliant):</strong> TradeCheck MCP sets zero cookies (essential or non-essential), zero advertising tags, zero analytics beacons, and zero third-party browser scripts or remote fonts.</li>
+          <li><strong>Zero Non-Essential Cookies or Trackers (PECR Compliant):</strong> Tariffbench MCP sets zero cookies (essential or non-essential), zero advertising tags, zero analytics beacons, and zero third-party browser scripts or remote fonts.</li>
         </ul>
       </section>
 
@@ -86,8 +86,8 @@ const PRIVACY_PAGE_HTML = `<!DOCTYPE html>
 
       <section class="legal-section">
         <h2>7. EU GDPR Article 27 Representative &amp; Record of Processing Activities (Article 30)</h2>
-        <p>HGN Industries Ltd is established in Edinburgh, United Kingdom, and offers TradeCheck MCP strictly for business-to-business API integration without actively targeting EU consumers or establishing an EU monitoring branch. Written appointment of an EU GDPR <strong>Article 27</strong> Representative is <strong>pending</strong> and will be published here prior to any active commercial targeting of EU-resident individuals.</p>
-        <p>All TradeCheck MCP personal data flows are documented in HGN Industries Ltd&apos;s statutory UK GDPR <strong>Article 30</strong> Record of Processing Activities (RoPA).</p>
+        <p>HGN Industries Ltd is established in Edinburgh, United Kingdom, and offers Tariffbench MCP strictly for business-to-business API integration without actively targeting EU consumers or establishing an EU monitoring branch. Written appointment of an EU GDPR <strong>Article 27</strong> Representative is <strong>pending</strong> and will be published here prior to any active commercial targeting of EU-resident individuals.</p>
+        <p>All Tariffbench MCP personal data flows are documented in HGN Industries Ltd&apos;s statutory UK GDPR <strong>Article 30</strong> Record of Processing Activities (RoPA).</p>
       </section>
     </main>
 

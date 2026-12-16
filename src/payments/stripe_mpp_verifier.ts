@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import Stripe from "stripe";
 import { Mppx, Store, stripe as mppxStripe } from "mppx/server";
 import { prefersHtmlResponse } from "../server/http_server.js";
+import { canonicalizeJson, sha256Hex } from "../tools/error_sanitizer.js";
 import {
   STRIPE_MPP_MIN_AMOUNT_USD,
   type Http402Challenge,
@@ -43,12 +44,58 @@ export interface StripeMppVerifierOptions {
 }
 
 const STRIPE_SPT_IN_FLIGHT_TTL_MS = 120_000;
+const MPP_CHALLENGE_TTL_MS = 300_000;
 
 interface StripeSptReplayRecord {
   readonly status: "in_flight" | "settled";
   readonly claimedAtMs?: number;
   readonly settlementId?: string;
   readonly settledAtMs?: number;
+}
+
+function parseJsonObjectSafe(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return undefined;
+  }
+  try {
+    const value = JSON.parse(trimmed) as unknown;
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch (err: unknown) {
+    if (err instanceof SyntaxError) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+export function extractCanonicalMppReplayKey(authorizationHeader: string): string {
+  const match = /^payment\s+(.+)$/i.exec(authorizationHeader.trim());
+  const rawCredential = (match?.[1] ?? authorizationHeader).trim();
+  const decodedStr = rawCredential.startsWith("{")
+    ? rawCredential
+    : Buffer.from(rawCredential, "base64url").toString("utf8");
+  const obj = parseJsonObjectSafe(decodedStr);
+  if (obj !== undefined) {
+    const payload =
+      typeof obj["payload"] === "object" && obj["payload"] !== null && !Array.isArray(obj["payload"])
+        ? (obj["payload"] as Record<string, unknown>)
+        : undefined;
+    const candidateId =
+      typeof payload?.["spt"] === "string"
+        ? `spt:${payload["spt"].trim()}`
+        : typeof payload?.["signature"] === "string"
+          ? `sig:${payload["signature"].trim()}`
+          : typeof payload?.["hash"] === "string"
+            ? `hash:${payload["hash"].trim().toLowerCase()}`
+            : typeof obj["id"] === "string"
+              ? `id:${obj["id"].trim()}`
+              : `json:${canonicalizeJson(obj)}`;
+    return `stripe_spt_replay:${sha256Hex(candidateId)}`;
+  }
+  return `stripe_spt_replay:${sha256Hex(`opaque:${rawCredential}`)}`;
 }
 
 export const STRIPE_CLIENT_TIMEOUT_MS = 5_000;
@@ -70,11 +117,8 @@ function parseReceiptMetadata(receiptHeader: string): {
   readonly settlementId: string;
   readonly method?: string;
 } {
-  try {
-    const decoded = JSON.parse(Buffer.from(receiptHeader, "base64url").toString("utf8")) as Record<
-      string,
-      unknown
-    >;
+  const decoded = parseJsonObjectSafe(Buffer.from(receiptHeader, "base64url").toString("utf8"));
+  if (decoded !== undefined) {
     const method = typeof decoded["method"] === "string" ? decoded["method"] : undefined;
     if (typeof decoded["reference"] === "string" && decoded["reference"].length > 0) {
       return { settlementId: decoded["reference"], ...(method ? { method } : {}) };
@@ -85,8 +129,6 @@ function parseReceiptMetadata(receiptHeader: string): {
     if (method) {
       return { settlementId: `mpp_${receiptHeader.slice(0, 32)}`, method };
     }
-  } catch {
-    // Non-base64url custom receipt string falls through to deterministic reference extraction.
   }
   return { settlementId: `mpp_${receiptHeader.slice(0, 32)}` };
 }
@@ -101,6 +143,7 @@ export class StripeMppVerifier {
   private readonly buildMppxHandler: (params: {
     readonly amountUsd: number;
     readonly toolName: string;
+    readonly requestBinding?: string;
   }) => (request: Request) => Promise<MppxChargeOutcome>;
 
   constructor(options: StripeMppVerifierOptions) {
@@ -117,7 +160,7 @@ export class StripeMppVerifier {
           amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
           currency: "usd",
           decimals: 2,
-          description: `TradeCheck MCP ${toolName}`,
+          description: `Tariffbench MCP ${toolName}`,
         });
     } else if (options.tempoDepositAddress) {
       const client = options.stripeClient ?? createZeroRetryStripeClient(options.secretKey);
@@ -125,20 +168,43 @@ export class StripeMppVerifier {
         client,
         networkId: options.profileId,
         livemode: !options.secretKey.includes("_test_"),
+        hostedFeePayer: true,
         depositAddresses: { tempo: options.tempoDepositAddress },
-        store: options.mppxStore ?? Store.memory(),
+        store: this.replayStore,
       });
       const mppx = Mppx.create({
         methods: machinePayments.defaultMethods(),
         secretKey: options.mppSecretKey,
       });
-      this.buildMppxHandler = ({ amountUsd, toolName }) => {
-        const description = `TradeCheck MCP ${toolName}`;
+      this.buildMppxHandler = ({ amountUsd, toolName, requestBinding }) => {
+        const description = `Tariffbench MCP ${toolName}`;
         const tempoAmount = Math.max(amountUsd, STRIPE_TEMPO_MIN_AMOUNT_USD).toFixed(2);
         const cardAmount = effectiveStripeMppAmountUsd(amountUsd).toFixed(2);
+        const expires = new Date(this.nowFn() + MPP_CHALLENGE_TTL_MS).toISOString();
+        const externalId = sha256Hex(
+          `${toolName}|${requestBinding ?? ""}|${cardAmount}|${randomBytes(8).toString("hex")}`
+        ).slice(0, 32);
+        const meta = requestBinding ? { requestBinding } : undefined;
         return mppx.compose(
-          ["tempo/charge", { amount: tempoAmount, description }],
-          ["stripe/charge", { amount: cardAmount, description }]
+          [
+            "tempo/charge",
+            {
+              amount: tempoAmount,
+              description,
+              expires,
+              ...(meta ? { meta } : {}),
+            },
+          ],
+          [
+            "stripe/charge",
+            {
+              amount: cardAmount,
+              description,
+              expires,
+              externalId,
+              ...(meta ? { meta } : {}),
+            },
+          ]
         ) as (request: Request) => Promise<MppxChargeOutcome>;
       };
     } else {
@@ -147,18 +213,28 @@ export class StripeMppVerifier {
         client,
         networkId: options.profileId,
         paymentMethodTypes: ["card"],
+        store: this.replayStore,
       });
       const mppx = Mppx.create({
         methods: [sptMethod],
         secretKey: options.mppSecretKey,
       });
-      this.buildMppxHandler = ({ amountUsd, toolName }) =>
-        mppx.charge({
-          amount: effectiveStripeMppAmountUsd(amountUsd).toFixed(2),
+      this.buildMppxHandler = ({ amountUsd, toolName, requestBinding }) => {
+        const amount = effectiveStripeMppAmountUsd(amountUsd).toFixed(2);
+        const expires = new Date(this.nowFn() + MPP_CHALLENGE_TTL_MS).toISOString();
+        const externalId = sha256Hex(
+          `${toolName}|${requestBinding ?? ""}|${amount}|${randomBytes(8).toString("hex")}`
+        ).slice(0, 32);
+        return mppx.charge({
+          amount,
           currency: "usd",
           decimals: 2,
-          description: `TradeCheck MCP ${toolName}`,
+          description: `Tariffbench MCP ${toolName}`,
+          expires,
+          externalId,
+          ...(requestBinding ? { meta: { requestBinding } } : {}),
         }) as (request: Request) => Promise<MppxChargeOutcome>;
+      };
     }
   }
 
@@ -179,11 +255,13 @@ export class StripeMppVerifier {
     readonly amountUsd: number;
     readonly toolName: string;
     readonly requestUrl: string;
+    readonly requestBinding?: string;
   }): Promise<StripeMppChallengeResult> {
     const effectiveAmountUsd = effectiveStripeMppAmountUsd(params.amountUsd);
     const handler = this.buildMppxHandler({
       amountUsd: params.amountUsd,
       toolName: params.toolName,
+      ...(params.requestBinding ? { requestBinding: params.requestBinding } : {}),
     });
 
     const outcome = await handler(new Request(params.requestUrl, { method: "POST" }));
@@ -219,6 +297,7 @@ export class StripeMppVerifier {
       readonly amountUsd: number;
       readonly toolName: string;
       readonly requestUrl: string;
+      readonly requestBinding?: string;
       readonly signal?: AbortSignal;
     }
   ): Promise<StripeMppVerificationResult> {
@@ -240,44 +319,40 @@ export class StripeMppVerifier {
     const handler = this.buildMppxHandler({
       amountUsd: params.amountUsd,
       toolName: params.toolName,
+      ...(params.requestBinding ? { requestBinding: params.requestBinding } : {}),
     });
 
-    const guardSptReplay = !this.tempoDepositAddress;
-    const replayKey = guardSptReplay
-      ? `stripe_spt_replay:${createHash("sha256").update(trimmed, "utf8").digest("hex")}`
-      : null;
-
-    if (replayKey) {
-      const nowMs = this.nowFn();
-      const claimed = await this.replayStore.update(replayKey, (current) => {
-        const record = current as StripeSptReplayRecord | null;
-        if (
-          record &&
-          (record.status === "settled" ||
-            (record.status === "in_flight" &&
-              typeof record.claimedAtMs === "number" &&
-              nowMs - record.claimedAtMs <= STRIPE_SPT_IN_FLIGHT_TTL_MS))
-        ) {
-          return { op: "noop", result: false };
-        }
-        return {
-          op: "set",
-          value: { status: "in_flight", claimedAtMs: nowMs } satisfies StripeSptReplayRecord,
-          result: true,
-        };
-      });
-      if (!claimed) {
-        return {
-          outcome: {
-            ok: false,
-            rail: "stripe_mpp",
-            reason: "Replayed or duplicate Stripe MPP payment credential.",
-          },
-        };
+    const replayKey = extractCanonicalMppReplayKey(trimmed);
+    const nowMs = this.nowFn();
+    const claimed = await this.replayStore.update(replayKey, (current) => {
+      const record = current as StripeSptReplayRecord | null;
+      if (
+        record &&
+        (record.status === "settled" ||
+          (record.status === "in_flight" &&
+            typeof record.claimedAtMs === "number" &&
+            nowMs - record.claimedAtMs <= STRIPE_SPT_IN_FLIGHT_TTL_MS))
+      ) {
+        return { op: "noop", result: false };
       }
+      return {
+        op: "set",
+        value: { status: "in_flight", claimedAtMs: nowMs } satisfies StripeSptReplayRecord,
+        result: true,
+      };
+    });
+    if (!claimed) {
+      return {
+        outcome: {
+          ok: false,
+          rail: "stripe_mpp",
+          reason: "Replayed or duplicate Stripe MPP payment credential.",
+        },
+      };
     }
 
     let settled = false;
+    let shouldReleaseInFlight = false;
     try {
       const outcome = await handler(
         new Request(params.requestUrl, {
@@ -288,6 +363,7 @@ export class StripeMppVerifier {
       );
 
       if (outcome.status !== 200) {
+        shouldReleaseInFlight = outcome.status === 402;
         if (outcome.challenge.body && !outcome.challenge.bodyUsed) {
           await outcome.challenge.body.cancel();
         }
@@ -312,17 +388,15 @@ export class StripeMppVerifier {
           ? params.amountUsd
           : effectiveStripeMppAmountUsd(params.amountUsd);
 
-      if (replayKey) {
-        await this.replayStore.update(replayKey, () => ({
-          op: "set",
-          value: {
-            status: "settled",
-            settlementId: receiptMeta.settlementId,
-            settledAtMs: this.nowFn(),
-          } satisfies StripeSptReplayRecord,
-          result: undefined,
-        }));
-      }
+      await this.replayStore.update(replayKey, () => ({
+        op: "set",
+        value: {
+          status: "settled",
+          settlementId: receiptMeta.settlementId,
+          settledAtMs: this.nowFn(),
+        } satisfies StripeSptReplayRecord,
+        result: undefined,
+      }));
       settled = true;
 
       return {
@@ -335,7 +409,7 @@ export class StripeMppVerifier {
         settledAmountUsd,
       };
     } finally {
-      if (replayKey && !settled) {
+      if (!settled && shouldReleaseInFlight) {
         try {
           await this.replayStore.update(replayKey, (current) => {
             const record = current as StripeSptReplayRecord | null;

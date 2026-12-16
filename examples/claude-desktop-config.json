@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "tradecheck": {
+    "tariffbench": {
       "url": "https://mcp.hgn.industries/mcp",
       "headers": {
-        "Authorization": "Bearer tradecheck_trial"
+        "Authorization": "Bearer tariffbench_trial"
       }
     }
   }

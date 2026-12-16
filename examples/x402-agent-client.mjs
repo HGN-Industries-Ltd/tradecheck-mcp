@@ -1,5 +1,5 @@
 /**
- * Demonstrates TradeCheck MCP's HTTP 402 payment discovery (x402 Base USDC + Stripe MPP + Bearer keys)
+ * Demonstrates Tariffbench MCP's HTTP 402 payment discovery (x402 Base USDC + Stripe MPP + Bearer keys)
  * and executing a live deterministic compliance tool via Bearer trial/paid key or x402 client.
  *
  * Run:
@@ -8,7 +8,7 @@
  * For autonomous Base USDC settlement with an EVM wallet:
  *   npm install @x402/fetch @x402/evm viem
  *   Wrap fetch with wrapFetchWithPayment(...) and omit the Authorization header so
- *   TradeCheck MCP's HTTP 402 PAYMENT-REQUIRED header triggers automatic USDC settlement.
+ *   Tariffbench MCP's HTTP 402 PAYMENT-REQUIRED header triggers automatic USDC settlement.
  */
 
 const MCP_URL = "https://mcp.hgn.industries/mcp";
@@ -40,8 +40,8 @@ async function main() {
     console.log("Trial hint:", challengeBody.trialHint);
   }
 
-  // 2. Run live using the free trial token (5/day) or a paid TRADECHECK_API_KEY
-  const token = process.env.TRADECHECK_API_KEY || "tradecheck_trial";
+  // 2. Run live using the free trial token (5/day) or a paid TARIFFBENCH_API_KEY
+  const token = process.env.TARIFFBENCH_API_KEY || "tariffbench_trial";
   const paidRes = await fetch(MCP_URL, {
     method: "POST",
     headers: {
@@ -56,8 +56,8 @@ async function main() {
   console.log("Settlement ID:", paidRes.headers.get("x-mcp-settlement-id"));
   console.log(
     "Remaining quota:",
-    paidRes.headers.get("x-tradecheck-calls-remaining") ??
-      paidRes.headers.get("x-tradecheck-trial-remaining")
+    paidRes.headers.get("x-tariffbench-calls-remaining") ??
+      paidRes.headers.get("x-tariffbench-trial-remaining")
   );
   const rpcResult = await paidRes.json();
   console.log("Deterministic output:", rpcResult.result?.content?.[0]?.text ?? rpcResult);

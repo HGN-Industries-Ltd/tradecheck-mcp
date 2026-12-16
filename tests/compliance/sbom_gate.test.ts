@@ -19,9 +19,9 @@ describe("CI/CD SBOM & Copyleft License Gate (COMP-IP-11)", () => {
 
   it("ignores root package AGPL-3.0-only license while scanning all production/transitive npm dependencies", () => {
     const mockLock = {
-      name: "tradecheck-mcp",
+      name: "tariffbench-mcp",
       packages: {
-        "": { name: "tradecheck-mcp", version: "0.2.1", license: "AGPL-3.0-only" },
+        "": { name: "tariffbench-mcp", version: "0.2.1", license: "AGPL-3.0-only" },
         "node_modules/zod": { version: "4.6.7", license: "MIT" },
         "node_modules/stripe": { version: "23.2.0", license: "MIT" },
         "node_modules/ajv": { version: "8.20.0", license: "MIT", dev: false },
@@ -68,7 +68,7 @@ dev = ["pytest>=8.3.4"]
     expect(deps.map((d) => d.name)).toEqual(["httpx", "pydantic", "pytest"]);
   });
 
-  it("generates valid CycloneDX 1.5 bom.cdx.json and THIRD_PARTY_NOTICES.txt for TradeCheck MCP repo with 0 blocked deps", () => {
+  it("generates valid CycloneDX 1.5 bom.cdx.json and THIRD_PARTY_NOTICES.txt for Tariffbench MCP repo with 0 blocked deps", () => {
     const outDir = mkdtempSync(join(tmpdir(), "paidmcp-sbom-"));
     dirs.push(outDir);
 

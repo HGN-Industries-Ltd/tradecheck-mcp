@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("--channel", choices=("x", "linkedin", "bluesky"), required=True)
     p_draft.add_argument("--text", action="append", required=True, help="Repeat --text for threads")
 
-    sub.add_parser("seed-launch", help="Seed TradeCheck MCP launch drafts into Firestore as DRAFT")
+    sub.add_parser("seed-launch", help="Seed Tariffbench MCP launch drafts into Firestore as DRAFT")
 
     p_approve = sub.add_parser("approve", help="Approve a DRAFT post for publishing")
     p_approve.add_argument("post_id")

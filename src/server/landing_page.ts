@@ -475,11 +475,11 @@ export function buildCursorInstallHref(config: AppConfig): string {
   const payload = {
     url: `${baseUrl}/mcp`,
     ...(config.FREE_TRIAL_DAILY_LIMIT > 0
-      ? { headers: { Authorization: "Bearer tradecheck_trial" } }
+      ? { headers: { Authorization: "Bearer tariffbench_trial" } }
       : {}),
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
-  return `cursor://anysphere.cursor-deeplink/mcp/install?name=tradecheck&config=${encodeURIComponent(encoded)}`;
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=tariffbench&config=${encodeURIComponent(encoded)}`;
 }
 
 export function renderLandingPage(
@@ -549,7 +549,7 @@ export function renderLandingPage(
   const pricingCards: string[] = [];
   if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
     pricingCards.push(
-      `<div class="card tier-card"><div class="rail-title">Free Sandbox</div><div class="tier-price">$0</div><div class="rail-detail">${config.FREE_TRIAL_DAILY_LIMIT} single-tool calls/day via browser sandbox or <code>Bearer tradecheck_trial</code>. No card required.</div><div class="actions"><a class="btn" href="/try">Try Live Demo (Free)</a></div></div>`
+      `<div class="card tier-card"><div class="rail-title">Free Sandbox</div><div class="tier-price">$0</div><div class="rail-detail">${config.FREE_TRIAL_DAILY_LIMIT} single-tool calls/day via browser sandbox or <code>Bearer tariffbench_trial</code>. No card required.</div><div class="actions"><a class="btn" href="/try">Try Live Demo (Free)</a></div></div>`
     );
   }
   if (creditPackHref) {
@@ -596,12 +596,12 @@ export function renderLandingPage(
   const mcpClientConfig = JSON.stringify(
     {
       mcpServers: {
-        tradecheck: {
+        tariffbench: {
           url: mcpUrl,
           ...(config.FREE_TRIAL_DAILY_LIMIT > 0
             ? {
                 headers: {
-                  Authorization: "Bearer tradecheck_trial",
+                  Authorization: "Bearer tariffbench_trial",
                 },
               }
             : {}),
@@ -626,7 +626,7 @@ export function renderLandingPage(
               [
                 `curl -sS -X POST "${mcpUrl}" \\`,
                 `  -H "Content-Type: application/json" \\`,
-                `  -H "Authorization: Bearer tradecheck_trial" \\`,
+                `  -H "Authorization: Bearer tariffbench_trial" \\`,
                 `  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cbam_scope_check","arguments":{"cnCode":"25231000"}}}'`,
               ].join("\n")
             )}</code></pre>
@@ -643,8 +643,8 @@ export function renderLandingPage(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</title>
-  <meta name="description" content="TradeCheck MCP by HGN Industries Ltd — zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
+  <title>Tariffbench MCP — UK &amp; Global Trade Compliance MCP Server</title>
+  <meta name="description" content="Tariffbench MCP by HGN Industries Ltd — zero-LLM deterministic UK/US tariffs, UK/EU CBAM 2027, AML country risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1, NHS FHIR UK Core &amp; England GPDO MCP server.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
@@ -656,7 +656,7 @@ export function renderLandingPage(
     ${renderTopNav("/")}
     <header>
       <div class="eyebrow">Live &middot; Zero-LLM Deterministic Fast Path &middot; ${escapeHtml(config.GCP_REGION)}</div>
-      <h1>TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server</h1>
+      <h1>Tariffbench MCP — UK &amp; Global Trade Compliance MCP Server</h1>
       <p class="lead">By HGN Industries Ltd &mdash; deterministic UK/US customs tariffs, UK/EU CBAM 2027 (570 live HMRC CN codes), AML country/corridor risk, dual-use export control, FCDO/OFAC sanctions, OpenAPI 3.1 &amp; NHS FHIR UK Core validation, and England GPDO calculators backed by SHA-256 verified SQLite snapshots.</p>
       <div class="actions">
         <a class="btn btn-primary" href="/try">Try Live Demo (Free)</a>

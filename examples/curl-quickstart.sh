@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ENDPOINT="https://mcp.hgn.industries/mcp"
-# Swap tradecheck_trial for your pmcp_live_... key for production volume & bulk tools
-AUTH_HEADER="Authorization: Bearer ${TRADECHECK_API_KEY:-tradecheck_trial}"
+# Swap tariffbench_trial for your pmcp_live_... key for production volume & bulk tools
+AUTH_HEADER="Authorization: Bearer ${TARIFFBENCH_API_KEY:-tariffbench_trial}"
 
 echo "=== 1. List all 20 deterministic tools (free, unauthenticated) ==="
 curl -sS -X POST "$ENDPOINT" \

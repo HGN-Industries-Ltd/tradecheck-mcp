@@ -43,6 +43,7 @@ export function evaluateNodeLockfile(lockData) {
   const packages = lockData?.packages ?? {};
   const components = [];
   const blocked = [];
+  const disallowedResolved = [];
 
   for (const [lockKey, entry] of Object.entries(packages)) {
     // Skip root project ("") so HGN's own outbound AGPL-3.0-only server license is not self-flagged as an upstream dependency.
@@ -52,6 +53,10 @@ export function evaluateNodeLockfile(lockData) {
     const name = packageNameFromLockKey(lockKey, entry);
     const version = typeof entry.version === "string" ? entry.version : "0.0.0";
     const license = extractLicenseString(entry);
+    const resolved = typeof entry.resolved === "string" ? entry.resolved.trim() : "";
+    if (resolved && !resolved.startsWith("https://registry.npmjs.org/")) {
+      disallowedResolved.push({ name, version, resolved });
+    }
     const component = {
       ecosystem: "npm",
       name,
@@ -67,7 +72,7 @@ export function evaluateNodeLockfile(lockData) {
   }
 
   components.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
-  return { components, blocked };
+  return { components, blocked, disallowedResolved };
 }
 
 export function evaluatePythonPyproject(pyprojectText) {
@@ -152,7 +157,7 @@ export function runComplianceGate(options) {
       timestamp: new Date().toISOString(),
       component: {
         type: "application",
-        name: lockJson.name ?? "tradecheck-mcp",
+        name: lockJson.name ?? "tariffbench-mcp",
         version: lockJson.version ?? "0.2.1",
         licenses: [{ license: { id: "AGPL-3.0-only" } }],
       },
@@ -182,6 +187,12 @@ export function runComplianceGate(options) {
   if (allBlocked.length > 0) {
     const summary = allBlocked.map((b) => `${b.name}@${b.version} (${b.license})`).join(", ");
     throw new Error(`Blocked copyleft/source-available dependency licenses detected: ${summary}`);
+  }
+  if (nodeEval.disallowedResolved.length > 0) {
+    const summary = nodeEval.disallowedResolved
+      .map((d) => `${d.name}@${d.version} (${d.resolved})`)
+      .join(", ");
+    throw new Error(`Disallowed non-npmjs resolved URLs detected in lockfile: ${summary}`);
   }
 
   return {

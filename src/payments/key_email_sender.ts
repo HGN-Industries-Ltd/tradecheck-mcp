@@ -52,7 +52,7 @@ export class SmtpWelcomeEmailSender implements WelcomeEmailSender {
     const mcpConfigJson = JSON.stringify(
       {
         mcpServers: {
-          tradecheck: {
+          tariffbench: {
             url: params.mcpUrl,
             headers: {
               Authorization: `Bearer ${params.apiKey}`,
@@ -67,7 +67,7 @@ export class SmtpWelcomeEmailSender implements WelcomeEmailSender {
     const publicOrigin = new URL(params.mcpUrl).origin;
 
     const text = [
-      `Thank you for purchasing TradeCheck MCP (${tierLabel}).`,
+      `Thank you for purchasing Tariffbench MCP (${tierLabel}).`,
       "",
       `Your Bearer API Key: ${params.apiKey}`,
       `Included Call Balance: ${formattedCalls} calls (1 call per single tool, 10 calls per bulk/batch tool)`,
@@ -90,7 +90,7 @@ export class SmtpWelcomeEmailSender implements WelcomeEmailSender {
     await this.transporter.sendMail({
       from: this.fromEmail,
       to: params.toEmail,
-      subject: `Your TradeCheck MCP ${tierLabel} API Key`,
+      subject: `Your Tariffbench MCP ${tierLabel} API Key`,
       text,
     });
   }

@@ -7,13 +7,23 @@ export type CheckoutPlan = "pro_monthly" | "credit_pack";
 
 export const BILLING_PAGE_CSP = PLAYGROUND_PAGE_CSP;
 
+export function buildCheckoutPageCsp(
+  config?: Pick<AppConfig, "TURNSTILE_SITE_KEY">
+): string {
+  if (!config?.TURNSTILE_SITE_KEY) {
+    return BILLING_PAGE_CSP;
+  }
+  return `${BILLING_PAGE_CSP}; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com`;
+}
+
 export function renderCheckoutGatePage(params: {
   readonly config: AppConfig;
   readonly plan: CheckoutPlan;
   readonly errorMessage?: string;
   readonly cancelled?: boolean;
+  readonly turnstileSiteKey?: string;
 }): string {
-  const { config, plan, errorMessage, cancelled } = params;
+  const { config, plan, errorMessage, cancelled, turnstileSiteKey } = params;
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   const isPro = plan === "pro_monthly";
   const planTitle = isPro ? "Pro Monthly Plan" : "Credit Pack";
@@ -37,8 +47,8 @@ export function renderCheckoutGatePage(params: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(planTitle)} Checkout — TradeCheck MCP by ${COMPANY_INFO.legalName}</title>
-  <meta name="description" content="Pre-contract B2B checkout confirmation and Stripe redirect for TradeCheck MCP by ${COMPANY_INFO.legalName}.">
+  <title>${escapeHtml(planTitle)} Checkout — Tariffbench MCP by ${COMPANY_INFO.legalName}</title>
+  <meta name="description" content="Pre-contract B2B checkout confirmation and Stripe redirect for Tariffbench MCP by ${COMPANY_INFO.legalName}.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/checkout">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
@@ -74,9 +84,13 @@ export function renderCheckoutGatePage(params: {
           <div class="field">
             <label for="b2b-attestation">
               <input type="checkbox" id="b2b-attestation" name="b2b_attestation" value="confirmed" required>
-              I confirm that I am purchasing TradeCheck MCP strictly in a business-to-business (B2B) or commercial capacity, have reviewed the renewal and 1-click cancellation terms on <a href="/billing">/billing</a>, and agree to the <a href="/terms">Terms of Service</a>, <a href="/refunds">Refund Policy</a>, and <a href="/privacy">Privacy Policy</a>.
+              I confirm that I am purchasing Tariffbench MCP strictly in a business-to-business (B2B) or commercial capacity, have reviewed the renewal and 1-click cancellation terms on <a href="/billing">/billing</a>, and agree to the <a href="/terms">Terms of Service</a>, <a href="/refunds">Refund Policy</a>, and <a href="/privacy">Privacy Policy</a>.
             </label>
-          </div>
+          </div>${
+            turnstileSiteKey
+              ? `\n          <div class="cf-turnstile" data-sitekey="${escapeHtml(turnstileSiteKey)}"></div>\n          <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
+              : ""
+          }
           <div class="actions">
             <button type="submit" class="btn btn-primary">Proceed to Stripe Checkout</button>
             <a class="btn" href="/">Back to Overview</a>
@@ -113,8 +127,8 @@ export function renderBillingPortalPage(params: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>1-Click Billing &amp; Cancellation — TradeCheck MCP by ${COMPANY_INFO.legalName}</title>
-  <meta name="description" content="Manage or cancel your TradeCheck MCP subscription online in one step via the Stripe Customer Portal.">
+  <title>1-Click Billing &amp; Cancellation — Tariffbench MCP by ${COMPANY_INFO.legalName}</title>
+  <meta name="description" content="Manage or cancel your Tariffbench MCP subscription online in one step via the Stripe Customer Portal.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/billing">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">

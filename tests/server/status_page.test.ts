@@ -29,7 +29,7 @@ describe("renderStatusPage", () => {
       const html = renderStatusPage(config, registry, snapshot, true);
 
       expect(html).toContain("<!DOCTYPE html>");
-      expect(html).toContain("TradeCheck MCP");
+      expect(html).toContain("Tariffbench MCP");
       expect(html).toContain("Operational");
       expect(html).toContain("SC910709");
       expect(html).toContain(snapshot.builtAtUtc);

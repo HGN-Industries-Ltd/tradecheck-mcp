@@ -183,8 +183,8 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         combined = "\n".join(post.segments)
         assert "+14" in combined
         assert "+2" in combined
-        assert "TradeCheck MCP" in combined
-        assert "Bearer tradecheck_trial" in combined
+        assert "Tariffbench MCP" in combined
+        assert "Bearer tariffbench_trial" in combined
         assert "https://mcp.hgn.industries" in combined
         assert "PaidMCP" not in combined
         assert "pmcp_trial" not in combined
@@ -219,8 +219,8 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         max_chars = {"x": 280, "bluesky": 300, "linkedin": 3000}[post.channel]
         assert all(len(seg) <= max_chars for seg in post.segments)
         combined = "\n".join(post.segments)
-        assert "TradeCheck MCP" in combined
-        assert "Bearer tradecheck_trial" in combined
+        assert "Tariffbench MCP" in combined
+        assert "Bearer tariffbench_trial" in combined
         assert "https://mcp.hgn.industries" in combined
 
     # Re-running with same snapshot SHA is idempotent (0 new drafts)
@@ -248,8 +248,8 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         max_chars = {"x": 280, "bluesky": 300, "linkedin": 3000}[post.channel]
         assert all(len(seg) <= max_chars for seg in post.segments)
         combined = "\n".join(post.segments)
-        assert "TradeCheck MCP" in combined
-        assert "tradecheck_trial" in combined
+        assert "Tariffbench MCP" in combined
+        assert "tariffbench_trial" in combined
         assert "HGN-Industries-Ltd/tradecheck-mcp" in combined
         assert "io.github.HGN-ind/tradecheck-mcp" in combined
         assert "https://github.com/HGN-Industries-Ltd/tradecheck-mcp" in combined
@@ -291,10 +291,10 @@ def test_regulatory_diff_drafter_creates_factual_deduped_drafts_and_sends_digest
         smtp_factory=FakeSmtp,
     )
     assert len(sent_messages) == 1
-    assert "HGN Industries Social (TradeCheck MCP)" in sent_messages[0]["Subject"]
+    assert "HGN Industries Social (Tariffbench MCP)" in sent_messages[0]["Subject"]
     assert "PaidMCP Social" not in sent_messages[0]["Subject"]
     body = sent_messages[0].get_content()
-    assert "HGN Industries Social (TradeCheck MCP) Approval Digest" in body
+    assert "HGN Industries Social (Tariffbench MCP) Approval Digest" in body
     assert "PaidMCP Social" not in body
     assert "python -m supervisor.social approve" in body
     assert "secret-app-password" not in body
@@ -459,7 +459,7 @@ def test_bluesky_publisher_authenticates_parses_facets_and_chains_thread() -> No
         post = SocialPost(
             post_id="bsky_thread_1",
             channel="bluesky",
-            segments=(text, "Part 2: 5 free calls/day via Bearer tradecheck_trial"),
+            segments=(text, "Part 2: 5 free calls/day via Bearer tariffbench_trial"),
             status=PostStatus.APPROVED,
             approved_by="Haggi",
             approved_at_utc="2026-12-01T22:00:00Z",

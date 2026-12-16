@@ -45,7 +45,7 @@ export function renderTopNav(activePath: ActiveNavPath): string {
   }).join("");
 
   return `<nav class="top-nav" aria-label="Primary">
-      <a class="nav-brand" href="/"><img src="/icon.svg" alt="" width="20" height="20"><span>TradeCheck MCP</span></a>
+      <a class="nav-brand" href="/"><img src="/icon.svg" alt="" width="20" height="20"><span>Tariffbench MCP</span></a>
       <div class="nav-links">${links}</div>
     </nav>`;
 }

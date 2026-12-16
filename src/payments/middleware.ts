@@ -1,10 +1,15 @@
 import type { IncomingMessage } from "node:http";
 import type { Store } from "mppx/server";
+import {
+  buildWwwAuthenticateResourceMetadataHeader,
+  verifyOAuthJwtAccessToken,
+} from "../auth/mcp_oauth.js";
 import type { AppConfig } from "../config.js";
 import { SnomedTerritoryLicenseError } from "../compliance/attributions.js";
 import { CurrencyMismatchError } from "../packs/tariff/engine.js";
 import type { PaymentGateContext, PaymentGateHandler, PaymentGateResult } from "../server/http_server.js";
 import { SnapshotMissError } from "../storage/snapshot_store.js";
+import { sha256Hex } from "../tools/error_sanitizer.js";
 import { toolCallCreditCost, type ApiKeyStore } from "./api_key_store.js";
 import {
   FREE_TRIAL_BEARER_TOKEN,
@@ -27,8 +32,82 @@ import {
   buildX402ChallengeDescriptor,
   buildX402ChallengeHeader,
   buildX402Requirement,
+  computeX402RequestBinding,
+  extractSingleX402PaymentHeader,
   validateX402SignatureHeaderFormat,
 } from "./x402_verifier.js";
+
+export function isFirestoreContentionError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const rec = err as { code?: unknown; message?: unknown };
+  if (typeof rec.code === "number" && (rec.code === 4 || rec.code === 8 || rec.code === 9 || rec.code === 10)) {
+    return true;
+  }
+  const text = `${typeof rec.code === "string" ? rec.code : ""} ${typeof rec.message === "string" ? rec.message : ""}`.toUpperCase();
+  return (
+    text.includes("ABORTED") ||
+    text.includes("DEADLINE_EXCEEDED") ||
+    text.includes("RESOURCE_EXHAUSTED") ||
+    text.includes("FAILED_PRECONDITION")
+  );
+}
+
+class PrecheckMissLimiter {
+  private readonly maxPerMin: number;
+  private readonly windowMs = 60_000;
+  private readonly buckets = new Map<string, number[]>();
+
+  constructor(maxPerMin: number) {
+    this.maxPerMin = Math.max(1, maxPerMin);
+  }
+
+  recordAndCheckAllowed(bucketKey: string, nowMs: number = Date.now()): boolean {
+    if (this.buckets.size >= 10_000 && !this.buckets.has(bucketKey)) {
+      const oldest = this.buckets.keys().next().value;
+      if (oldest !== undefined) {
+        this.buckets.delete(oldest);
+      }
+    }
+    const cutoff = nowMs - this.windowMs;
+    const recent = (this.buckets.get(bucketKey) ?? []).filter((ts) => ts > cutoff);
+    recent.push(nowMs);
+    this.buckets.set(bucketKey, recent);
+    return recent.length <= this.maxPerMin;
+  }
+}
+
+function resolveSingleX402Header(
+  req: IncomingMessage
+): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false; readonly reason: string } {
+  if (Array.isArray(req.rawHeaders) && req.rawHeaders.length > 0) {
+    return extractSingleX402PaymentHeader(req.rawHeaders);
+  }
+  const sigHeader = req.headers["payment-signature"];
+  const legacyHeader = req.headers["x-payment"];
+  const values: string[] = [];
+  for (const h of [sigHeader, legacyHeader]) {
+    if (typeof h === "string") {
+      values.push(h);
+    } else if (Array.isArray(h)) {
+      values.push(...h);
+    }
+  }
+  if (values.length === 0) {
+    return { ok: true, value: undefined };
+  }
+  if (values.length > 1) {
+    return {
+      ok: false,
+      reason: "Duplicate or simultaneous Payment-Signature / X-Payment headers are forbidden.",
+    };
+  }
+  if (values[0]!.includes(",")) {
+    return { ok: false, reason: "Comma-merged x402 payment headers are forbidden." };
+  }
+  return { ok: true, value: values[0]! };
+}
 
 export interface HybridPaymentGateDeps {
   readonly config: AppConfig;
@@ -56,12 +135,15 @@ function readHeader(req: IncomingMessage, name: string): string | undefined {
 export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGateHandler {
   const { config, ledger, apiKeyStore, freeTrialStore } = deps;
   const baseUrl = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  const precheckMissLimiter = new PrecheckMissLimiter(config.PRECHECK_MISS_MAX_PER_MIN);
 
   const x402Verifier =
     deps.x402Verifier ??
     (config.X402_RECEIVER_ADDRESS
       ? new X402FacilitatorVerifier({
           facilitatorUrl: config.X402_FACILITATOR_URL,
+          maxConcurrentSettlements: config.X402_SETTLEMENT_MAX_CONCURRENT,
+          settlementLeaseMs: config.X402_SETTLEMENT_LEASE_MS,
           ...(deps.x402ReplayStore ? { replayStore: deps.x402ReplayStore } : {}),
         })
       : undefined);
@@ -93,21 +175,79 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         })
       : undefined);
 
+  function computeRequestBinding(context: PaymentGateContext): string | undefined {
+    if (!context.argumentsObj) {
+      return undefined;
+    }
+    return computeX402RequestBinding({
+      method: context.method ?? "POST",
+      path: context.path ?? "/mcp",
+      toolName: context.toolName,
+      argumentsObj: context.argumentsObj,
+    });
+  }
+
+  function resolvePrecheckMissBucketKey(context: PaymentGateContext, credentialHint?: string): string {
+    if (credentialHint) {
+      return `cred:${sha256Hex(credentialHint)}`;
+    }
+    const clientIp = extractClientIp(context.req, {
+      trustEdgeHeaders: Boolean(context.edgeVerified),
+    });
+    return `ip:${sha256Hex(clientIp)}`;
+  }
+
+  function mapPrecheckException(
+    err: unknown,
+    context: PaymentGateContext,
+    credentialHint?: string
+  ): Extract<PaymentGateResult, { action: "tool_error" | "reject" }> | null {
+    if (err instanceof SnapshotMissError) {
+      const missBucket = resolvePrecheckMissBucketKey(context, credentialHint);
+      if (!precheckMissLimiter.recordAndCheckAllowed(missBucket)) {
+        return {
+          action: "reject",
+          statusCode: 429,
+          headers: { "Retry-After": "60" },
+          body: {
+            error: "precheck_miss_rate_limited",
+            message: "Too many unbilled snapshot lookup misses. Slow down and verify inputs.",
+          },
+        };
+      }
+      return {
+        action: "tool_error",
+        errorName: err.name,
+        message: err.message,
+      };
+    }
+    if (err instanceof CurrencyMismatchError || err instanceof SnomedTerritoryLicenseError) {
+      return {
+        action: "tool_error",
+        errorName: err.name,
+        message: err.message,
+      };
+    }
+    return null;
+  }
+
   async function buildChallengeResponse(
     context: PaymentGateContext,
-    failure?: { readonly rail: string; readonly reason: string }
+    failure?: { readonly rail: string; readonly reason: string; readonly extraHeaders?: Readonly<Record<string, string>> }
   ): Promise<Extract<PaymentGateResult, { action: "reject" }>> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...(failure?.extraHeaders ?? {}) };
     const challenges: Http402Challenge[] = [];
     const resourceUrl = `${baseUrl}/mcp`;
+    const requestBinding = computeRequestBinding(context);
 
     if (config.X402_RECEIVER_ADDRESS && x402Verifier) {
       const requirement = buildX402Requirement({
         amountUsd: context.priceUsd,
         receiverAddress: config.X402_RECEIVER_ADDRESS,
         resourceUrl,
-        description: `TradeCheck MCP ${context.toolName}`,
+        description: `Tariffbench MCP ${context.toolName}`,
         network: config.X402_NETWORK,
+        ...(requestBinding ? { requestBinding } : {}),
       });
       headers["PAYMENT-REQUIRED"] = buildX402ChallengeHeader(requirement);
       challenges.push(
@@ -124,6 +264,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         toolName: context.toolName,
         requestUrl: resourceUrl,
+        ...(requestBinding ? { requestBinding } : {}),
       });
       headers["WWW-Authenticate"] = stripeChallenge.wwwAuthenticate;
       challenges.push(stripeChallenge.challenge);
@@ -200,25 +341,19 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
   }
 
   function runPrecheck(
-    precheck?: () => void
-  ): Extract<PaymentGateResult, { action: "tool_error" }> | null {
-    if (!precheck) {
+    context: PaymentGateContext,
+    credentialHint?: string
+  ): Extract<PaymentGateResult, { action: "tool_error" | "reject" }> | null {
+    if (!context.precheck) {
       return null;
     }
     try {
-      precheck();
+      context.precheck();
       return null;
     } catch (err: unknown) {
-      if (
-        err instanceof SnapshotMissError ||
-        err instanceof CurrencyMismatchError ||
-        err instanceof SnomedTerritoryLicenseError
-      ) {
-        return {
-          action: "tool_error",
-          errorName: err.name,
-          message: err.message,
-        };
+      const mapped = mapPrecheckException(err, context, credentialHint);
+      if (mapped !== null) {
+        return mapped;
       }
       throw err;
     }
@@ -226,9 +361,22 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
 
   return async function handlePaymentGate(context: PaymentGateContext): Promise<PaymentGateResult> {
     const resourceUrl = `${baseUrl}/mcp`;
-    const x402Header = readHeader(context.req, "payment-signature");
+    const x402HeaderResolution = resolveSingleX402Header(context.req);
+    if (!x402HeaderResolution.ok) {
+      return {
+        action: "reject",
+        statusCode: 400,
+        headers: {},
+        body: {
+          error: "invalid_payment_header",
+          message: x402HeaderResolution.reason,
+        },
+      };
+    }
+    const x402Header = x402HeaderResolution.value;
     const authHeader = readHeader(context.req, "authorization");
     const marketplaceKey = readHeader(context.req, "x-mcp-license-key");
+    const requestBinding = computeRequestBinding(context);
 
     if (x402Header !== undefined) {
       if (!x402Verifier || !config.X402_RECEIVER_ADDRESS) {
@@ -241,8 +389,9 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         receiverAddress: config.X402_RECEIVER_ADDRESS,
         resourceUrl,
-        description: `TradeCheck MCP ${context.toolName}`,
+        description: `Tariffbench MCP ${context.toolName}`,
         network: config.X402_NETWORK,
+        ...(requestBinding ? { requestBinding } : {}),
       });
       const formatCheck = validateX402SignatureHeaderFormat(x402Header, requirement);
       if (!formatCheck.ok) {
@@ -251,15 +400,29 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: formatCheck.reason,
         });
       }
-      const precheckError = runPrecheck(context.precheck);
+      const precheckError = runPrecheck(context, formatCheck.signatureHash);
       if (precheckError) {
         return precheckError;
       }
       const verified = await x402Verifier.verifyAndSettle(x402Header, requirement, context.signal);
+      if (verified.capacityExhausted) {
+        return {
+          action: "reject",
+          statusCode: 429,
+          headers: { "Retry-After": "5" },
+          body: {
+            error: "settlement_capacity_exhausted",
+            message: verified.outcome.ok ? "Retry shortly." : verified.outcome.reason,
+          },
+        };
+      }
       if (!verified.outcome.ok) {
         return buildChallengeResponse(context, {
           rail: "x402",
           reason: verified.outcome.reason,
+          ...(verified.responseHeader
+            ? { extraHeaders: { "PAYMENT-RESPONSE": verified.responseHeader } }
+            : {}),
         });
       }
       await recordSettlementNonFatal({
@@ -296,7 +459,9 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         }
         try {
           const trial = await freeTrialStore.consumeTrialCall({
-            clientIp: extractClientIp(context.req),
+            clientIp: extractClientIp(context.req, {
+              trustEdgeHeaders: Boolean(context.edgeVerified),
+            }),
             toolName: context.toolName,
             priceUsd: context.priceUsd,
             dailyIpLimit: config.FREE_TRIAL_DAILY_LIMIT,
@@ -313,24 +478,63 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
             action: "allow",
             responseHeaders: {
               "X-MCP-Settlement-Id": trial.settlementId,
-              "X-TradeCheck-Trial-Remaining": String(trial.trialRemaining),
-              "X-TradeCheck-Trial-Limit": String(trial.dailyLimit),
+              "X-Tariffbench-Trial-Remaining": String(trial.trialRemaining),
+              "X-Tariffbench-Trial-Limit": String(trial.dailyLimit),
             },
           };
         } catch (err: unknown) {
-          if (
-            err instanceof SnapshotMissError ||
-            err instanceof CurrencyMismatchError ||
-            err instanceof SnomedTerritoryLicenseError
-          ) {
+          if (isFirestoreContentionError(err)) {
             return {
-              action: "tool_error",
-              errorName: err.name,
-              message: err.message,
+              action: "reject",
+              statusCode: 429,
+              headers: { "Retry-After": "2" },
+              body: {
+                error: "quota_contention",
+                message: "Quota store temporarily contended; retry shortly.",
+              },
             };
+          }
+          const mappedPrecheck = mapPrecheckException(err, context);
+          if (mappedPrecheck !== null) {
+            return mappedPrecheck;
           }
           throw err;
         }
+      }
+
+      if (
+        !rawKey.startsWith("pmcp_live_") &&
+        rawKey.split(".").length === 3 &&
+        config.MCP_OAUTH_ISSUER &&
+        config.MCP_OAUTH_JWKS_URI
+      ) {
+        const jwtResult = await verifyOAuthJwtAccessToken(rawKey, {
+          issuer: config.MCP_OAUTH_ISSUER,
+          jwksUri: config.MCP_OAUTH_JWKS_URI,
+          expectedResource: resourceUrl,
+        });
+        if (!jwtResult.ok) {
+          return {
+            action: "reject",
+            statusCode: 401,
+            headers: {
+              "WWW-Authenticate": buildWwwAuthenticateResourceMetadataHeader(
+                config.PUBLIC_BASE_URL,
+                "invalid_token",
+                jwtResult.reason
+              ),
+            },
+            body: {
+              error: "invalid_token",
+              message: jwtResult.reason,
+            },
+          };
+        }
+        return buildChallengeResponse(context, {
+          rail: "bearer_api_key",
+          reason:
+            "OAuth access token verified, but a paid rail (x402, Stripe MPP, or Tariffbench Bearer API key) is required to invoke tools.",
+        });
       }
 
       if (!apiKeyStore) {
@@ -365,20 +569,24 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           action: "allow",
           responseHeaders: {
             "X-MCP-Settlement-Id": consumed.settlementId,
-            "X-TradeCheck-Calls-Remaining": String(consumed.callsRemaining),
+            "X-Tariffbench-Calls-Remaining": String(consumed.callsRemaining),
           },
         };
       } catch (err: unknown) {
-        if (
-          err instanceof SnapshotMissError ||
-          err instanceof CurrencyMismatchError ||
-          err instanceof SnomedTerritoryLicenseError
-        ) {
+        if (isFirestoreContentionError(err)) {
           return {
-            action: "tool_error",
-            errorName: err.name,
-            message: err.message,
+            action: "reject",
+            statusCode: 429,
+            headers: { "Retry-After": "2" },
+            body: {
+              error: "quota_contention",
+              message: "Quota store temporarily contended; retry shortly.",
+            },
           };
+        }
+        const mappedPrecheck = mapPrecheckException(err, context, rawKey);
+        if (mappedPrecheck !== null) {
+          return mappedPrecheck;
         }
         throw err;
       }
@@ -398,7 +606,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: "Authorization header using HTTP Payment scheme is empty.",
         });
       }
-      const precheckError = runPrecheck(context.precheck);
+      const precheckError = runPrecheck(context, sptCredential);
       if (precheckError) {
         return precheckError;
       }
@@ -406,6 +614,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
         amountUsd: context.priceUsd,
         toolName: context.toolName,
         requestUrl: resourceUrl,
+        ...(requestBinding ? { requestBinding } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
       });
       if (!verified.outcome.ok) {
@@ -445,7 +654,7 @@ export function createHybridPaymentGate(deps: HybridPaymentGateDeps): PaymentGat
           reason: "Malformed MCP Marketplace license key.",
         });
       }
-      const precheckError = runPrecheck(context.precheck);
+      const precheckError = runPrecheck(context, marketplaceKey);
       if (precheckError) {
         return precheckError;
       }

@@ -97,7 +97,7 @@ export function renderCbamPage(options: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>UK CBAM 2027 CN Code &amp; Emissions Checker — TradeCheck MCP</title>
+  <title>UK CBAM 2027 CN Code &amp; Emissions Checker — Tariffbench MCP</title>
   <meta name="description" content="Free UK CBAM 2027 (1 January 2027) CN code scope checker and HMRC Force-of-Law default embedded emissions calculator covering ${totalUkCodes} statutory CN codes across steel, aluminium, cement, fertilisers, and hydrogen.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/uk-cbam-2027">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">

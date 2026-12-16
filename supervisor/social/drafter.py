@@ -63,21 +63,21 @@ def draft_from_snapshot_diff(
     compact_summary = "; ".join(compact_parts)
 
     x_text = (
-        f"TradeCheck MCP regulatory snapshot updated ({day}, SHA {short_sha}): "
-        f"{compact_summary}. Zero-LLM MCP (5 free/day via Bearer tradecheck_trial): https://mcp.hgn.industries"
+        f"Tariffbench MCP regulatory snapshot updated ({day}, SHA {short_sha}): "
+        f"{compact_summary}. Zero-LLM MCP (5 free/day via Bearer tariffbench_trial): https://mcp.hgn.industries"
     )
     if len(x_text) > 280:
         shorter = "; ".join(
             f"{table}: {_format_delta(delta)}" for table, _, delta, _ in changes[:3]
         )
         x_text = (
-            f"TradeCheck MCP snapshot updated ({day}, SHA {short_sha}): {shorter}. "
-            f"5 free calls/day via Bearer tradecheck_trial: https://mcp.hgn.industries"
+            f"Tariffbench MCP snapshot updated ({day}, SHA {short_sha}): {shorter}. "
+            f"5 free calls/day via Bearer tariffbench_trial: https://mcp.hgn.industries"
         )
 
     bsky_text = (
-        f"TradeCheck MCP snapshot updated ({day}, SHA {short_sha}): {compact_summary}.\n\n"
-        f"Zero-LLM deterministic MCP (5 free calls/day via Bearer tradecheck_trial): "
+        f"Tariffbench MCP snapshot updated ({day}, SHA {short_sha}): {compact_summary}.\n\n"
+        f"Zero-LLM deterministic MCP (5 free calls/day via Bearer tariffbench_trial): "
         f"https://mcp.hgn.industries #MCP #Compliance"
     )
     if len(bsky_text) > 300:
@@ -88,12 +88,12 @@ def draft_from_snapshot_diff(
         for _, label, delta, total in changes
     )
     linkedin_text = (
-        f"TradeCheck MCP (by HGN Industries Ltd) daily regulatory snapshot updated ({day}).\n\n"
+        f"Tariffbench MCP (by HGN Industries Ltd) daily regulatory snapshot updated ({day}).\n\n"
         f"Verified upstream changes captured automatically by our Plane 2 compliance pipeline:\n"
         f"{bullet_lines}\n\n"
         f"Snapshot SHA-256: {short_sha}\n"
         f"Every tool call runs 100% deterministically (zero LLM inference) against this verified read-only SQLite snapshot in London (europe-west2).\n\n"
-        f"Try 5 single-tool calls/day free with `Authorization: Bearer tradecheck_trial`:\n"
+        f"Try 5 single-tool calls/day free with `Authorization: Bearer tariffbench_trial`:\n"
         f"https://mcp.hgn.industries\n\n"
         f"#UKCBAM #RegTech #TradeCompliance #Sanctions #MCP #AIAgents"
     )
@@ -135,19 +135,19 @@ def seed_launch_drafts(
             (
                 "UK CBAM takes legal effect in 30 days (1 Jan 2027).\n\n"
                 "Asking an LLM to guess an 8-digit CN emission factor or FCDO/OFAC sanctions hit is a compliance liability.\n\n"
-                "HGN Industries built TradeCheck MCP: 20 zero-LLM deterministic compliance MCP tools. 5 free calls/day 👇",
+                "HGN Industries built Tariffbench MCP: 20 zero-LLM deterministic compliance MCP tools. 5 free calls/day 👇",
                 "No signup, no card — paste into Claude Desktop or Cursor:\n\n"
                 'url: "https://mcp.hgn.industries/mcp"\n'
-                'Authorization: "Bearer tradecheck_trial"\n\n'
+                'Authorization: "Bearer tariffbench_trial"\n\n'
                 "Runs in <50ms on a SHA-256 verified SQLite snapshot updated daily from GOV.UK, FCDO, OFAC & USITC.",
-                "TradeCheck MCP (MCP Registry: io.github.HGN-ind/tradecheck-mcp):\n\n"
+                "Tariffbench MCP (MCP Registry: io.github.HGN-ind/tradecheck-mcp):\n\n"
                 "• UK/EU CBAM 2027 (570 HMRC CN codes)\n"
                 "• UK Global Tariff & USITC HTS\n"
                 "• UK FCDO & US OFAC sanctions (26k+)\n"
                 "• FATF / UK MLR AML risk\n"
                 "• Dual-Use export control, FHIR & GPDO",
                 "Built for developers & agent wallets:\n\n"
-                "• Free sandbox: Bearer tradecheck_trial (5/day)\n"
+                "• Free sandbox: Bearer tariffbench_trial (5/day)\n"
                 "• Micropayments: x402 Base USDC ($0.03-$0.07) & Stripe MPP\n"
                 "• API keys: $10 (250) or $29/mo (1,500 calls)\n\n"
                 "https://mcp.hgn.industries\n"
@@ -160,14 +160,14 @@ def seed_launch_drafts(
                 "30 days until UK CBAM takes legal effect (1 January 2027).\n\n"
                 "If your team or AI agents process imports across iron & steel, aluminium, cement, fertilisers, "
                 "or hydrogen above HMRC's £50,000 rolling threshold, you cannot afford an LLM hallucinating an 8-digit CN code or default tCO2e/tonne factor.\n\n"
-                "HGN Industries Ltd just launched TradeCheck MCP (https://mcp.hgn.industries) — a 100% deterministic, zero-LLM "
+                "HGN Industries Ltd just launched Tariffbench MCP (https://mcp.hgn.industries) — a 100% deterministic, zero-LLM "
                 "Model Context Protocol (MCP) server hosted in London (europe-west2) and listed on the Official MCP Registry (`io.github.HGN-ind/tradecheck-mcp`):\n\n"
                 "- UK & EU CBAM: All 570 official HMRC UK CBAM 2027 Force-of-Law default values ingested live from GOV.UK + EU Reg (EU) 2023/956 scope & carbon price relief math\n"
                 "- Customs Tariffs: UK Global Online Tariff + USITC HTS MFN/preferential rates & Section 301/232 remedies\n"
                 "- Sanctions & AML: 26,000+ live UK FCDO & US OFAC SDN records + Oct 2026 FATF Black/Grey, UK MLR 2017 & EU Tax lists\n"
                 "- Strategic Export Control: UK Consolidated List / EU Dual-Use Reg (EU) 2021/821 Annex I (Categories 0-9)\n"
                 "- NHS FHIR UK Core, OpenAPI 3.1 & England GPDO 2015 planning checks\n\n"
-                "Try 5 live calls/day free right now using `Authorization: Bearer tradecheck_trial` in Claude Desktop, Cursor, OpenAI Agents SDK, or curl.\n\n"
+                "Try 5 live calls/day free right now using `Authorization: Bearer tariffbench_trial` in Claude Desktop, Cursor, OpenAI Agents SDK, or curl.\n\n"
                 "Catalog & /llms.txt: https://mcp.hgn.industries\n"
                 "Open-source repo & examples: https://github.com/HGN-Industries-Ltd/tradecheck-mcp\n\n"
                 "#UKCBAM #TradeCompliance #RegTech #MCP #AIAgents #FinTech #SupplyChain #AML",
@@ -176,11 +176,11 @@ def seed_launch_drafts(
         (
             "bluesky",
             (
-                "UK CBAM goes live in 30 days (1 Jan 2027). HGN Industries shipped TradeCheck MCP: 20 deterministic, zero-LLM MCP compliance tools (570 HMRC CBAM CN codes, UK/US tariffs, 26k+ FCDO/OFAC sanctions, FATF AML & Dual-Use).\n\n"
+                "UK CBAM goes live in 30 days (1 Jan 2027). HGN Industries shipped Tariffbench MCP: 20 deterministic, zero-LLM MCP compliance tools (570 HMRC CBAM CN codes, UK/US tariffs, 26k+ FCDO/OFAC sanctions, FATF AML & Dual-Use).\n\n"
                 "https://mcp.hgn.industries #MCP #UKCBAM #RegTech",
                 "Try 5 calls/day free (no signup):\n"
                 "URL: https://mcp.hgn.industries/mcp\n"
-                "Header: Authorization: Bearer tradecheck_trial\n\n"
+                "Header: Authorization: Bearer tariffbench_trial\n\n"
                 "MCP Registry: io.github.HGN-ind/tradecheck-mcp\n"
                 "Paid: x402 Base USDC, Stripe MPP, or Bearer keys.\n"
                 "https://github.com/HGN-Industries-Ltd/tradecheck-mcp #AIAgents",
@@ -209,7 +209,7 @@ def seed_launch_drafts(
 
 def format_approval_digest(drafts: Sequence[SocialPost]) -> str:
     lines = [
-        f"HGN Industries Social (TradeCheck MCP) Approval Digest ({len(drafts)} pending draft(s))",
+        f"HGN Industries Social (Tariffbench MCP) Approval Digest ({len(drafts)} pending draft(s))",
         "Nothing has been published. Review each draft below and approve explicitly before posting.",
         "",
     ]
@@ -243,7 +243,7 @@ def send_approval_digest_email(
     msg = EmailMessage()
     msg["From"] = from_email
     msg["To"] = to_email
-    msg["Subject"] = f"[HGN Industries Social (TradeCheck MCP)] {len(drafts)} draft(s) awaiting approval"
+    msg["Subject"] = f"[HGN Industries Social (Tariffbench MCP)] {len(drafts)} draft(s) awaiting approval"
     msg.set_content(format_approval_digest(drafts))
 
     factory = smtp_factory or (

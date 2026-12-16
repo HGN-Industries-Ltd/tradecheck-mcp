@@ -1,10 +1,10 @@
-# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server
+# Tariffbench MCP — Deterministic UK & Global Trade Compliance MCP Server
 
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.HGN--ind%2Ftradecheck--mcp-0f766e)](https://registry.modelcontextprotocol.io)
 [![Glama MCP Server](https://glama.ai/mcp/servers/HGN-ind/tradecheck-mcp/badges/score.svg)](https://glama.ai/mcp/servers/HGN-ind/tradecheck-mcp)
 [![Glama MCP Connector](https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.HGN-ind/tradecheck-mcp)
 
-**TradeCheck MCP** (by **HGN Industries Ltd**) is a **100% deterministic, zero-LLM** Model Context Protocol (MCP) server built for autonomous AI agents and compliance pipelines. Every tool runs deterministic statutory math, JSON Schema / FHIR validation, or indexed read-only SQLite lookups against SHA-256-verified regulatory snapshots — eliminating LLM hallucinations and per-request inference latency.
+**Tariffbench MCP** (by **HGN Industries Ltd**) is a **100% deterministic, zero-LLM** Model Context Protocol (MCP) server built for autonomous AI agents and compliance pipelines. Every tool runs deterministic statutory math, JSON Schema / FHIR validation, or indexed read-only SQLite lookups against SHA-256-verified regulatory snapshots — eliminating LLM hallucinations and per-request inference latency.
 
 - **Live Endpoint:** `https://mcp.hgn.industries/mcp` (Streamable HTTP)
 - **Service Overview:** `https://mcp.hgn.industries/`
@@ -51,15 +51,15 @@ Discovery methods (`initialize`, `ping`, `tools/list`) and pre-payment Zod input
 
 ### Try Live in 10 Seconds (5 Free Calls/Day, No Card Required)
 
-Use `Authorization: Bearer tradecheck_trial` on any single-item tool (up to 5 calls/day per IP). Swap `tradecheck_trial` for a `pmcp_live_...` key from a [$10 Credit Pack (250 calls)](https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801) or [$29/mo Pro Subscription (1,500 calls/mo)](https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800) when ready for production volume or bulk tools:
+Use `Authorization: Bearer tariffbench_trial` on any single-item tool (up to 5 calls/day per IP). Swap `tariffbench_trial` for a `pmcp_live_...` key from a [$10 Credit Pack (250 calls)](https://buy.stripe.com/4gMdR2eWtcjr9mc3crcs801) or [$29/mo Pro Subscription (1,500 calls/mo)](https://buy.stripe.com/3cI5kwg0xfvD8i89APcs800) when ready for production volume or bulk tools:
 
 ```json
 {
   "mcpServers": {
-    "tradecheck": {
+    "tariffbench": {
       "url": "https://mcp.hgn.industries/mcp",
       "headers": {
-        "Authorization": "Bearer tradecheck_trial"
+        "Authorization": "Bearer tariffbench_trial"
       }
     }
   }
@@ -87,7 +87,7 @@ curl -sS -X POST "https://mcp.hgn.industries/mcp" \
 
 ## Architecture & Security
 
-TradeCheck MCP splits execution into two isolated planes:
+Tariffbench MCP splits execution into two isolated planes:
 
 - **Plane 1 (`src/` — TypeScript / Node 22 on Cloud Run behind Cloudflare Edge `mcp.hgn.industries`):**
   - Zero LLM tokens per request, strict fail-fast Zod config & input validation before payment gating.
@@ -116,7 +116,7 @@ pytest supervisor/tests
 
 Licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [LICENSE](LICENSE) for full terms.
 
-- Calling the hosted TradeCheck MCP HTTP `/mcp` API incurs **no** copyleft obligations on client agents or applications.
+- Calling the hosted Tariffbench MCP HTTP `/mcp` API incurs **no** copyleft obligations on client agents or applications.
 - Self-hosting or distributing modified copies of the server source requires making source modifications available under AGPL-3.0.
 
 ---

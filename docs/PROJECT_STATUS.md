@@ -1,4 +1,4 @@
-# TradeCheck MCP — Project Status
+# Tariffbench MCP — Project Status
 
 **Last Updated:** 2026-12-09 (UTC)
 **Operator:** HGN Industries Ltd (Scotland, Company No. `SC910709`, Edinburgh, UK) · Support: `ops@hgn.industries`

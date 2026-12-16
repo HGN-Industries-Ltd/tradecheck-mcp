@@ -1,9 +1,9 @@
-"""Minimal OpenAI Agents SDK example using TradeCheck MCP over Streamable HTTP.
+"""Minimal OpenAI Agents SDK example using Tariffbench MCP over Streamable HTTP.
 
 Install:
     pip install openai-agents
 
-Run (uses free 5 calls/day trial token by default; set TRADECHECK_API_KEY for production):
+Run (uses free 5 calls/day trial token by default; set TARIFFBENCH_API_KEY for production):
     export OPENAI_API_KEY="sk-..."
     python examples/openai-agents-mcp.py
 """
@@ -16,25 +16,25 @@ from agents.mcp import MCPServerStreamableHttp
 
 
 async def main() -> None:
-    api_key = os.environ.get("TRADECHECK_API_KEY", "tradecheck_trial")
+    api_key = os.environ.get("TARIFFBENCH_API_KEY", "tariffbench_trial")
 
     async with MCPServerStreamableHttp(
-        name="TradeCheck MCP Compliance Engine",
+        name="Tariffbench MCP Compliance Engine",
         params={
             "url": "https://mcp.hgn.industries/mcp",
             "headers": {"Authorization": f"Bearer {api_key}"},
             "timeout": 15,
         },
         cache_tools_list=True,
-    ) as tradecheck:
+    ) as tariffbench:
         agent = Agent(
             name="UK Trade & Compliance Analyst",
             instructions=(
-                "Always call TradeCheck MCP deterministic tools for CBAM default emissions, "
+                "Always call Tariffbench MCP deterministic tools for CBAM default emissions, "
                 "customs tariffs, AML risk, sanctions, and dual-use export control. "
                 "Never guess statutory rates or CN codes."
             ),
-            mcp_servers=[tradecheck],
+            mcp_servers=[tariffbench],
         )
 
         result = await Runner.run(

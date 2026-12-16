@@ -102,9 +102,9 @@ describe("StripeMppVerifier", () => {
 
     expect(seenAmounts).toEqual(["0.50", "0.50", "1.25"]);
     expect(seenDescriptions).toEqual([
-      "TradeCheck MCP tariff_lookup",
-      "TradeCheck MCP tariff_lookup",
-      "TradeCheck MCP bulk_compliance_batch",
+      "Tariffbench MCP tariff_lookup",
+      "Tariffbench MCP tariff_lookup",
+      "Tariffbench MCP bulk_compliance_batch",
     ]);
   });
 

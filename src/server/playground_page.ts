@@ -273,7 +273,7 @@ export function renderSandboxResultSection(
   const curlCommand = [
     `curl -sS -X POST "${baseUrl}/mcp" \\`,
     `  -H "Content-Type: application/json" \\`,
-    `  -H "Authorization: Bearer tradecheck_trial" \\`,
+    `  -H "Authorization: Bearer tariffbench_trial" \\`,
     `  -d '${JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -323,7 +323,7 @@ export function renderPlaygroundPage(options: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Live Compliance Sandbox (/try) — TradeCheck MCP</title>
+  <title>Live Compliance Sandbox (/try) — Tariffbench MCP</title>
   <meta name="description" content="Run free zero-LLM deterministic UK CBAM 2027, HMRC tariff, and UK FCDO / US OFAC sanctions checks directly in your browser against SHA-256 verified statutory snapshots.">
   <link rel="canonical" href="${escapeHtml(baseUrl)}/try">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
@@ -336,7 +336,7 @@ export function renderPlaygroundPage(options: {
     ${renderTopNav("/try")}
     <header>
       <div class="eyebrow">Live Zero-LLM Sandbox &middot; ${config.FREE_TRIAL_DAILY_LIMIT} Free Calls/Day &middot; Snapshot ${escapeHtml(snapshot.builtAtUtc.slice(0, 10))}</div>
-      <h1>TradeCheck MCP — Interactive Compliance Sandbox</h1>
+      <h1>Tariffbench MCP — Interactive Compliance Sandbox</h1>
       <p class="lead">Test deterministic UK CBAM 2027 (570 HMRC CN codes), FCDO/OFAC sanctions screening, and UK/US tariff lookups directly in your browser. Zero LLM calls &mdash; every result is backed by SHA-256 snapshot <code class="mono">${escapeHtml(snapshot.sqliteSha256.slice(0, 16))}...</code>.</p>
       <div class="actions">
         <a class="btn btn-primary" href="${escapeHtml(cursorInstallHref)}">Add to Cursor (1-Click)</a>

@@ -9,18 +9,30 @@ import {
 } from "../../src/payments/free_trial_store.js";
 
 describe("extractClientIp", () => {
-  it("prefers x-real-ip, then first x-forwarded-for hop, then socket remoteAddress", () => {
+  it("ignores spoofed proxy headers by default and honors cf-connecting-ip / x-real-ip only when trustEdgeHeaders is true", () => {
+    const reqSpoofed = {
+      headers: {
+        "cf-connecting-ip": "198.51.100.44",
+        "x-real-ip": "203.0.113.10",
+        "x-forwarded-for": "198.51.100.1, 10.0.0.1",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    } as unknown as IncomingMessage;
+    expect(extractClientIp(reqSpoofed)).toBe("127.0.0.1");
+
+    expect(extractClientIp(reqSpoofed, { trustEdgeHeaders: true })).toBe("198.51.100.44");
+
     const reqReal = {
       headers: { "x-real-ip": " 203.0.113.10 ", "x-forwarded-for": "198.51.100.1, 10.0.0.1" },
       socket: { remoteAddress: "127.0.0.1" },
     } as unknown as IncomingMessage;
-    expect(extractClientIp(reqReal)).toBe("203.0.113.10");
+    expect(extractClientIp(reqReal, { trustEdgeHeaders: true })).toBe("203.0.113.10");
 
-    const reqXff = {
+    const reqXffOnly = {
       headers: { "x-forwarded-for": "198.51.100.7, 172.16.0.2" },
       socket: { remoteAddress: "127.0.0.1" },
     } as unknown as IncomingMessage;
-    expect(extractClientIp(reqXff)).toBe("198.51.100.7");
+    expect(extractClientIp(reqXffOnly, { trustEdgeHeaders: true })).toBe("127.0.0.1");
 
     const reqSock = {
       headers: {},
@@ -29,15 +41,16 @@ describe("extractClientIp", () => {
     expect(extractClientIp(reqSock)).toBe("::ffff:192.0.2.5");
   });
 
-  it("rejects malformed or injected IP headers and falls back safely", () => {
+  it("rejects malformed or comma-merged IP headers and falls back safely", () => {
     const reqBad = {
       headers: {
+        "cf-connecting-ip": "198.51.100.1, 10.0.0.1",
         "x-real-ip": "not an ip! <script>",
         "x-forwarded-for": `${"a".repeat(70)}, 198.51.100.9`,
       },
       socket: { remoteAddress: "127.0.0.1" },
     } as unknown as IncomingMessage;
-    expect(extractClientIp(reqBad)).toBe("127.0.0.1");
+    expect(extractClientIp(reqBad, { trustEdgeHeaders: true })).toBe("127.0.0.1");
   });
 });
 
@@ -46,7 +59,7 @@ describe("InMemoryFreeTrialStore", () => {
     let nowMs = Date.parse("2026-12-01T12:00:00Z");
     const store = new InMemoryFreeTrialStore({ nowFn: () => nowMs });
 
-    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tradecheck_trial");
+    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tariffbench_trial");
 
     const r1 = await store.consumeTrialCall({
       clientIp: "203.0.113.42",
@@ -155,9 +168,10 @@ describe("InMemoryFreeTrialStore", () => {
     }
   });
 
-  it("accepts both tradecheck_trial and legacy pmcp_trial tokens via isFreeTrialBearerToken", () => {
-    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tradecheck_trial");
+  it("accepts tariffbench_trial and legacy tradecheck_trial / pmcp_trial tokens via isFreeTrialBearerToken", () => {
+    expect(FREE_TRIAL_BEARER_TOKEN).toBe("tariffbench_trial");
     expect(LEGACY_FREE_TRIAL_BEARER_TOKEN).toBe("pmcp_trial");
+    expect(isFreeTrialBearerToken("tariffbench_trial")).toBe(true);
     expect(isFreeTrialBearerToken("tradecheck_trial")).toBe(true);
     expect(isFreeTrialBearerToken("pmcp_trial")).toBe(true);
     expect(isFreeTrialBearerToken("pmcp_live_abc123")).toBe(false);

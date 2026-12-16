@@ -36,9 +36,9 @@ describe("renderLandingPage", () => {
 
       expect(html).toContain("<!DOCTYPE html>");
       expect(html).toContain("<html lang=\"en\">");
-      expect(html).toContain("TradeCheck MCP — UK &amp; Global Trade Compliance MCP Server");
+      expect(html).toContain("Tariffbench MCP — UK &amp; Global Trade Compliance MCP Server");
       expect(html).toContain("HGN Industries Ltd");
-      expect(html).toContain("&quot;tradecheck&quot;:");
+      expect(html).toContain("&quot;tariffbench&quot;:");
       expect(html).toContain("https://github.com/HGN-Industries-Ltd/tradecheck-mcp");
       expect(html).toContain("https://github.com/HGN-Industries-Ltd/tradecheck-mcp/blob/main/SECURITY.md");
       expect(html).toContain('href="/privacy"');
@@ -57,7 +57,7 @@ describe("renderLandingPage", () => {
       expect(html).toContain('href="/try"');
       expect(html).toContain('href="/uk-cbam-2027"');
       const cursorMatch = html.match(
-        /href="(cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tradecheck&amp;config=([^"]+))"/
+        /href="(cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tariffbench&amp;config=([^"]+))"/
       );
       expect(cursorMatch).not.toBeNull();
       const decodedCursorConfig = JSON.parse(
@@ -169,13 +169,13 @@ describe("renderLandingPage", () => {
       const llms = renderLlmsTxt(config, registry, store.getMetadata());
 
       for (const output of [html, llms]) {
-        expect(output).toContain("TradeCheck MCP");
+        expect(output).toContain("Tariffbench MCP");
         expect(output).toContain("HGN Industries Ltd");
         expect(output).toContain("/privacy");
         expect(output).toContain("/terms");
         expect(output).toContain("/refunds");
         expect(output).toContain("/support");
-        expect(output).toContain("Bearer tradecheck_trial");
+        expect(output).toContain("Bearer tariffbench_trial");
         expect(output).toContain("Authorization: Bearer pmcp_live_");
         expect(output).toContain("https://buy.stripe.com/pro_29_mo");
         expect(output).toContain("https://buy.stripe.com/credit_pack_10");
@@ -199,7 +199,7 @@ describe("renderLandingPage", () => {
       expect(llms).toContain("Scots law");
 
       const cursorMatch = html.match(
-        /cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tradecheck&amp;config=([^"]+)/
+        /cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=tariffbench&amp;config=([^"]+)/
       );
       expect(cursorMatch).not.toBeNull();
       const trialCursorConfig = JSON.parse(
@@ -207,7 +207,7 @@ describe("renderLandingPage", () => {
       ) as { url?: string; headers?: Record<string, string> };
       expect(trialCursorConfig).toEqual({
         url: "https://api.paidmcp.dev/mcp",
-        headers: { Authorization: "Bearer tradecheck_trial" },
+        headers: { Authorization: "Bearer tariffbench_trial" },
       });
     } finally {
       store.close();

@@ -1,10 +1,12 @@
-# TradeCheck MCP — Deterministic UK & Global Trade Compliance MCP Server
+# Tariffbench MCP — Deterministic UK & Global Trade Compliance MCP Server
 
-> Operated by HGN Industries Ltd. 100% deterministic, zero-LLM execution path backed by verified read-only SQLite snapshots.
+> Operated by HGN Industries Ltd (Registered in Scotland, Company No. SC910709). 100% deterministic, zero-LLM execution path backed by Ed25519-signed, SHA-256-verified read-only SQLite snapshots.
 
 ## Service Summary
 - **Canonical Domain:** `https://mcp.hgn.industries` (Cloudflare Edge -> Cloud Run `europe-west2`, London)
+- **Security Contact & Policy:** `ops@hgn.industries` | `https://mcp.hgn.industries/.well-known/security.txt`
 - **Architecture:** Modular Multi-Pack Engine (`tariff`, `validate`, `sanctions`, `planning`, `cbam`, `aml`, `export_control` — **20 deterministic tools across 7 packs**).
+- **Canonical Tools List SHA-256:** `ba24dcb9b487cfe6746dcb1a8bdbb943645aca79566be24330df74fabf547d1d`
 - **Execution Guarantee:** Zero live LLM calls in Plane 1. Every tool runs deterministic statutory math, JSON Schema / FHIR validation, or indexed local SQLite lookups.
 - **Pricing Tiers:**
   - Single-call tools: $0.03–$0.07/call across tariffs, CBAM, AML country/corridor risk, UK/EU dual-use export controls, FCDO/OFAC sanctions, OpenAPI 3.1 / NHS FHIR UK Core validation, and England GPDO planning.
@@ -16,7 +18,7 @@
   - `x402` (HTTP 402 USDC micropayments on Base via Coinbase CDP facilitator)
   - `Stripe MPP` (HTTP 402 Shared Payment Token + `Accept: text/html` browser Checkout redirect; $0.50 USD card floor; Tempo `$0.01+` stablecoin ready)
   - `Bearer API Key` (`Authorization: Bearer pmcp_live_...` auto-provisioned via Stripe Checkout + Firestore + welcome email)
-  - `Free Trial Sandbox` (`Authorization: Bearer tradecheck_trial` — up to 5 free single-item tool calls/day per IP, no card required)
+  - `Free Trial Sandbox` (`Authorization: Bearer tariffbench_trial` — up to 5 free single-item tool calls/day per IP, no card required)
   - `MCP Marketplace` (`x-mcp-license-key` licensing)
 
 ## Endpoints

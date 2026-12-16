@@ -56,7 +56,13 @@ function extractInvoiceSubscriptionId(invoice: Stripe.Invoice): string | undefin
   return extractStripeId(legacySub);
 }
 
-const ALLOWED_CHECKOUT_APPS = new Set(["paidmcp", "tradecheck", "tradecheck_mcp"]);
+const ALLOWED_CHECKOUT_APPS = new Set([
+  "paidmcp",
+  "tariffbench",
+  "tariffbench_mcp",
+  "tradecheck",
+  "tradecheck_mcp",
+]);
 
 function matchPriceIdToTier(
   priceIds: readonly string[],
@@ -153,15 +159,8 @@ async function resolveCheckoutTierAndCalls(
     return null;
   }
 
-  let callsToGrant =
+  const callsToGrant =
     tier === "pro_monthly" ? PRO_MONTHLY_INCLUDED_CALLS : CREDIT_PACK_INCLUDED_CALLS;
-  const rawMetaCalls = metadata["included_calls"]?.trim();
-  if (rawMetaCalls && /^\d+$/.test(rawMetaCalls)) {
-    const parsedCalls = Number(rawMetaCalls);
-    if (Number.isSafeInteger(parsedCalls) && parsedCalls > 0) {
-      callsToGrant = parsedCalls;
-    }
-  }
 
   return { tier, callsToGrant };
 }
