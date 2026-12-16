@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Firestore } from "@google-cloud/firestore";
+import { decryptClaimToken, encryptClaimToken } from "./claim_token.js";
 
 export type ApiKeyTier = "pro_monthly" | "credit_pack";
 
@@ -124,6 +125,15 @@ export type BillingAccountLookupResult =
       readonly keyPrefix: string;
     };
 
+export interface CheckoutConsentRecord {
+  readonly plan: "pro_monthly" | "credit_pack";
+  readonly attestedAtUtc: string;
+  readonly ipHash: string;
+  readonly attestationVersion: string;
+  readonly clientReferenceId: string;
+  readonly userAgentPreview: string;
+}
+
 export interface ApiKeyStore {
   provisionFromCheckout(input: ProvisionFromCheckoutInput): Promise<ProvisionFromCheckoutResult>;
   renewSubscriptionQuota(input: RenewSubscriptionQuotaInput): Promise<RenewSubscriptionQuotaResult>;
@@ -138,6 +148,7 @@ export interface ApiKeyStore {
   consumeKeyCall(input: ConsumeKeyCallInput): Promise<ConsumeKeyCallResult>;
   revealCheckoutKeyOnce(sessionId: string): Promise<RevealCheckoutKeyResult>;
   lookupBillingAccountByApiKey(rawKey: string): Promise<BillingAccountLookupResult>;
+  recordCheckoutConsent?(record: CheckoutConsentRecord): Promise<void>;
 }
 
 interface StoredApiKeyRecord {
@@ -159,6 +170,7 @@ interface StoredApiKeyRecord {
 
 interface StoredCheckoutRevealRecord {
   oneTimeKey: string | null;
+  encryptedKeyPayload?: string | null;
   readonly keyPrefix: string;
   readonly keyHash: string;
   readonly tier: ApiKeyTier;
@@ -170,12 +182,23 @@ interface StoredCheckoutRevealRecord {
 
 export class InMemoryApiKeyStore implements ApiKeyStore {
   private readonly nowFn: () => number;
+  private readonly claimSecret: string | Buffer;
   private readonly apiKeys = new Map<string, StoredApiKeyRecord>();
   private readonly processedEvents = new Set<string>();
   private readonly checkoutReveals = new Map<string, StoredCheckoutRevealRecord>();
+  private readonly checkoutConsents: CheckoutConsentRecord[] = [];
 
-  constructor(options?: { readonly nowFn?: () => number }) {
+  constructor(options?: { readonly nowFn?: () => number; readonly claimTokenSecret?: string }) {
     this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.claimSecret = options?.claimTokenSecret ?? randomBytes(32);
+  }
+
+  async recordCheckoutConsent(record: CheckoutConsentRecord): Promise<void> {
+    this.checkoutConsents.push(record);
+  }
+
+  listCheckoutConsents(): readonly CheckoutConsentRecord[] {
+    return [...this.checkoutConsents];
   }
 
   async provisionFromCheckout(
@@ -210,7 +233,8 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
     });
     this.processedEvents.add(input.eventId);
     this.checkoutReveals.set(input.sessionId, {
-      oneTimeKey: rawKey,
+      oneTimeKey: null,
+      encryptedKeyPayload: encryptClaimToken(rawKey, input.sessionId, this.claimSecret),
       keyPrefix,
       keyHash,
       tier: input.tier,
@@ -344,13 +368,15 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
     }
     if (nowMs > reveal.expiresAtMs) {
       reveal.oneTimeKey = null;
+      reveal.encryptedKeyPayload = null;
       return {
         status: "expired",
         keyPrefix: reveal.keyPrefix,
         tier: reveal.tier,
       };
     }
-    if (reveal.oneTimeKey === null) {
+    const encryptedPayload = reveal.encryptedKeyPayload ?? null;
+    if (encryptedPayload === null && reveal.oneTimeKey === null) {
       return {
         status: "already_revealed",
         keyPrefix: reveal.keyPrefix,
@@ -359,8 +385,12 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
       };
     }
 
-    const apiKey = reveal.oneTimeKey;
+    const apiKey =
+      encryptedPayload !== null
+        ? decryptClaimToken(encryptedPayload, sessionId, this.claimSecret)
+        : reveal.oneTimeKey!;
     reveal.oneTimeKey = null;
+    reveal.encryptedKeyPayload = null;
     reveal.revealedAtMs = nowMs;
     return {
       status: "revealed",
@@ -395,16 +425,26 @@ export class InMemoryApiKeyStore implements ApiKeyStore {
 export class FirestoreApiKeyStore implements ApiKeyStore {
   private readonly firestore: Firestore;
   private readonly nowFn: () => number;
+  private readonly claimSecret: string | Buffer;
 
   constructor(options?: {
     readonly firestore?: Firestore;
     readonly projectId?: string;
     readonly nowFn?: () => number;
+    readonly claimTokenSecret?: string;
   }) {
     this.firestore =
       options?.firestore ??
       new Firestore(options?.projectId ? { projectId: options.projectId } : undefined);
     this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.claimSecret = options?.claimTokenSecret ?? randomBytes(32);
+  }
+
+  async recordCheckoutConsent(record: CheckoutConsentRecord): Promise<void> {
+    await this.firestore
+      .collection("checkout_consents")
+      .doc(record.clientReferenceId)
+      .set({ ...record });
   }
 
   async provisionFromCheckout(
@@ -446,7 +486,8 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
       };
 
       const revealRecord: StoredCheckoutRevealRecord = {
-        oneTimeKey: rawKey,
+        oneTimeKey: null,
+        encryptedKeyPayload: encryptClaimToken(rawKey, input.sessionId, this.claimSecret),
         keyPrefix,
         keyHash,
         tier: input.tier,
@@ -636,8 +677,8 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
       }
 
       if (nowMs > data.expiresAtMs) {
-        if (data.oneTimeKey !== null) {
-          tx.update(revealRef, { oneTimeKey: null });
+        if (data.oneTimeKey !== null || (data.encryptedKeyPayload ?? null) !== null) {
+          tx.update(revealRef, { oneTimeKey: null, encryptedKeyPayload: null });
         }
         return {
           status: "expired",
@@ -646,7 +687,8 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
         } as const;
       }
 
-      if (data.oneTimeKey === null) {
+      const encryptedPayload = data.encryptedKeyPayload ?? null;
+      if (encryptedPayload === null && data.oneTimeKey === null) {
         return {
           status: "already_revealed",
           keyPrefix: data.keyPrefix,
@@ -655,14 +697,20 @@ export class FirestoreApiKeyStore implements ApiKeyStore {
         } as const;
       }
 
+      const apiKey =
+        encryptedPayload !== null
+          ? decryptClaimToken(encryptedPayload, sessionId, this.claimSecret)
+          : data.oneTimeKey!;
+
       tx.update(revealRef, {
         oneTimeKey: null,
+        encryptedKeyPayload: null,
         revealedAtMs: nowMs,
       });
 
       return {
         status: "revealed",
-        apiKey: data.oneTimeKey,
+        apiKey,
         keyPrefix: data.keyPrefix,
         tier: data.tier,
         callsRemaining: data.callsRemaining,

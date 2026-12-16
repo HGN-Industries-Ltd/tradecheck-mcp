@@ -11,6 +11,7 @@ import {
   SnapshotIntegrityError,
   type ReadOnlySnapshotStore,
 } from "../../storage/snapshot_store.js";
+import { sanitizePreview64 } from "../../tools/error_sanitizer.js";
 import {
   FhirUkCoreProfileSchema,
   MAX_POINTER_LENGTH,
@@ -24,6 +25,11 @@ import {
 } from "./schemas.js";
 
 const MAX_ODS_PATTERN_LENGTH = 128;
+const MAX_BUNDLE_ENTRIES = 100;
+const MAX_CONTAINED_RESOURCES = 25;
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ACTIVE_NARRATIVE_RE =
+  /<\s*(?:script|iframe|object|embed|svg|math|form|base|link|meta)\b|\bon[a-z]+\s*=|javascript\s*:/i;
 
 const TEN_DIGITS_RE = /^\d{10}$/;
 const FHIR_RESOURCE_TYPE_RE = /^[A-Z][A-Za-z]+$/;
@@ -115,13 +121,13 @@ function formatUnknownValue(value: unknown): string {
     return "null";
   }
   if (typeof value === "string") {
-    return value.length > 128 ? `${value.slice(0, 125)}...` : value;
+    return sanitizePreview64(value);
   }
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
-    return String(value);
+    return sanitizePreview64(String(value));
   }
   if (typeof value === "symbol") {
-    return value.description ?? "symbol";
+    return sanitizePreview64(value.description ?? "symbol");
   }
   return Array.isArray(value) ? "[array]" : "[object]";
 }
@@ -434,7 +440,7 @@ function validateCodingsRecursive(
             pointer: appendPointerSegment(entryPointer, "system"),
             severity: "error",
             ruleId: "fhir.invalid_coding_system_uri",
-            message: `Coding.system '${system}' is not a valid absolute URI.`,
+            message: `Coding.system '${sanitizePreview64(system)}' is not a valid absolute URI.`,
           });
           continue;
         }
@@ -446,14 +452,14 @@ function validateCodingsRecursive(
               pointer: appendPointerSegment(entryPointer, "system"),
               severity: "error",
               ruleId: "ukcore.invalid_snomed_system_uri",
-              message: `SNOMED CT Coding.system must be exact canonical URI '${rules.snomedSystem}', got '${system}'.`,
+              message: `SNOMED CT Coding.system must be exact canonical URI '${rules.snomedSystem}', got '${sanitizePreview64(system)}'.`,
             });
           } else if (typeof code === "string" && !SNOMED_CODE_RE.test(code)) {
             collector.add({
               pointer: appendPointerSegment(entryPointer, "code"),
               severity: "error",
               ruleId: "ukcore.invalid_snomed_code",
-              message: `SNOMED CT code '${code}' must be a 6-18 digit SCTID.`,
+              message: `SNOMED CT code '${sanitizePreview64(code)}' must be a 6-18 digit SCTID.`,
             });
           }
         } else if (lowerSystem.includes("dmd.nhs.uk")) {
@@ -462,14 +468,14 @@ function validateCodingsRecursive(
               pointer: appendPointerSegment(entryPointer, "system"),
               severity: "error",
               ruleId: "ukcore.invalid_dmd_system_uri",
-              message: `NHS dm+d Coding.system must be exact canonical URI '${rules.dmdSystem}', got '${system}'.`,
+              message: `NHS dm+d Coding.system must be exact canonical URI '${rules.dmdSystem}', got '${sanitizePreview64(system)}'.`,
             });
           } else if (typeof code === "string" && !SNOMED_CODE_RE.test(code)) {
             collector.add({
               pointer: appendPointerSegment(entryPointer, "code"),
               severity: "error",
               ruleId: "ukcore.invalid_dmd_code",
-              message: `NHS dm+d code '${code}' must be a 6-18 digit numeric identifier.`,
+              message: `NHS dm+d code '${sanitizePreview64(code)}' must be a 6-18 digit numeric identifier.`,
             });
           }
         }
@@ -477,11 +483,53 @@ function validateCodingsRecursive(
     }
   }
 
-  for (const [key, child] of Object.entries(record)) {
+  if (Object.prototype.hasOwnProperty.call(record, "text")) {
+    const textVal = record["text"];
+    if (isPlainRecord(textVal) && typeof textVal["div"] === "string") {
+      if (ACTIVE_NARRATIVE_RE.test(textVal["div"])) {
+        collector.add({
+          pointer: appendPointerSegment(appendPointerSegment(pointer, "text"), "div"),
+          severity: "error",
+          ruleId: "fhir_ukcore.narrative_active_content",
+          message: "FHIR text.div narrative contains forbidden active content or event handlers.",
+        });
+      }
+    }
+  }
+
+  for (const key of Object.getOwnPropertyNames(record)) {
     if (collector.isTruncated()) {
       return;
     }
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      collector.add({
+        pointer: appendPointerSegment(pointer, key),
+        severity: "error",
+        ruleId: "fhir_ukcore.forbidden_key",
+        message: `Forbidden prototype pollution key '${sanitizePreview64(key)}' is not allowed.`,
+      });
+      continue;
+    }
     if (key === "coding") {
+      continue;
+    }
+    const child = record[key];
+    if (key === "entry" && Array.isArray(child) && child.length > MAX_BUNDLE_ENTRIES) {
+      collector.add({
+        pointer: appendPointerSegment(pointer, "entry"),
+        severity: "error",
+        ruleId: "fhir_ukcore.bundle_entry_limit_exceeded",
+        message: `Bundle.entry exceeded maximum supported length (${MAX_BUNDLE_ENTRIES}).`,
+      });
+      continue;
+    }
+    if (key === "contained" && Array.isArray(child) && child.length > MAX_CONTAINED_RESOURCES) {
+      collector.add({
+        pointer: appendPointerSegment(pointer, "contained"),
+        severity: "error",
+        ruleId: "fhir_ukcore.contained_limit_exceeded",
+        message: `FHIR contained resources exceeded maximum supported length (${MAX_CONTAINED_RESOURCES}).`,
+      });
       continue;
     }
     validateCodingsRecursive(
@@ -541,14 +589,14 @@ export class FhirUkCoreValidatorEngine {
         pointer: "/resourceType",
         severity: "error",
         ruleId: "fhir.invalid_resource_type",
-        message: `FHIR resourceType '${resourceType}' must be a valid PascalCase resource name.`,
+        message: `FHIR resourceType '${sanitizePreview64(resourceType)}' must be a valid PascalCase resource name.`,
       });
     } else if (profileRule.resourceType !== null && resourceType !== profileRule.resourceType) {
       collector.add({
         pointer: "/resourceType",
         severity: "error",
         ruleId: "ukcore.resource_type_mismatch",
-        message: `Profile '${input.profile}' requires resourceType '${profileRule.resourceType}', got '${resourceType}'.`,
+        message: `Profile '${input.profile}' requires resourceType '${profileRule.resourceType}', got '${sanitizePreview64(resourceType)}'.`,
       });
     }
 

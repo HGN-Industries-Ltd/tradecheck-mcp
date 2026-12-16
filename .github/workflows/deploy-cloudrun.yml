@@ -1,0 +1,48 @@
+name: Deploy PaidMCP to Cloud Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Deploy target (plane1)"
+        required: false
+        default: "plane1"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build & Deploy Immutable @sha256 Container (OIDC WIF)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud via OIDC WIF
+        uses: google-github-actions/auth@v2.1.10
+        with:
+          workload_identity_provider: projects/236415781950/locations/global/workloadIdentityPools/github-actions-pool/providers/github-oidc-tradecheck
+          service_account: paidmcp-github-deploy-sa@festive-courier-494116-v7.iam.gserviceaccount.com
+
+      - name: Setup Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2.1.3
+
+      - name: Build and deploy Plane 1 by immutable @sha256 digest
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE_URI="europe-west2-docker.pkg.dev/festive-courier-494116-v7/paidmcp/plane1:$IMAGE_TAG"
+          gcloud builds submit --project=festive-courier-494116-v7 --region=europe-west2 --tag "$IMAGE_URI" .
+          DIGEST=$(gcloud artifacts docker images describe "$IMAGE_URI" --project=festive-courier-494116-v7 --format='value(image_summary.digest)')
+          gcloud run services update paidmcp-api \
+            --project=festive-courier-494116-v7 \
+            --region=europe-west2 \
+            --image="europe-west2-docker.pkg.dev/festive-courier-494116-v7/paidmcp/plane1@$DIGEST"

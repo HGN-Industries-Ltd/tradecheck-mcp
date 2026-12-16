@@ -6,6 +6,7 @@ import {
   ReadOnlySnapshotStore,
   SnapshotIntegrityError,
   SnapshotManifestSchema,
+  verifyManifestEd25519Signature,
   type SnapshotManifest,
 } from "./snapshot_store.js";
 
@@ -59,6 +60,7 @@ export class GcsSnapshotRefresher {
   private readonly manifestObjectName: string;
   private readonly sqliteObjectName: string;
   private readonly stagingBaseDir: string;
+  private readonly snapshotSigningPublicKeyPem: string | undefined;
   private activeStagedDir: string | null = null;
   private syncPromise: Promise<SnapshotSyncResult> | null = null;
 
@@ -70,12 +72,14 @@ export class GcsSnapshotRefresher {
     readonly manifestObjectName?: string;
     readonly sqliteObjectName?: string;
     readonly stagingDir?: string;
+    readonly snapshotSigningPublicKeyPem?: string;
   }) {
     this.source = options.source;
     this.store = options.store;
     this.manifestObjectName = options.manifestObjectName ?? DEFAULT_MANIFEST_OBJECT_NAME;
     this.sqliteObjectName = options.sqliteObjectName ?? DEFAULT_SQLITE_OBJECT_NAME;
     this.stagingBaseDir = options.stagingDir ?? tmpdir();
+    this.snapshotSigningPublicKeyPem = options.snapshotSigningPublicKeyPem;
   }
 
   async syncOnce(): Promise<SnapshotSyncResult> {
@@ -95,11 +99,10 @@ export class GcsSnapshotRefresher {
     if (this.syncPromise === null) {
       return;
     }
-    try {
-      await this.syncPromise;
-    } catch {
-      // Errors from an in-flight sync are already surfaced to its caller or onError callback.
-    }
+    await this.syncPromise.catch((err: unknown) => {
+      const detail = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`${JSON.stringify({ event: "gcs_snapshot_wait_idle_error", detail })}\n`);
+    });
   }
 
   startPeriodicSync(
@@ -166,6 +169,12 @@ export class GcsSnapshotRefresher {
     }
 
     const remoteManifest: SnapshotManifest = parsedManifest.data;
+    if (
+      this.snapshotSigningPublicKeyPem &&
+      !verifyManifestEd25519Signature(remoteManifest, this.snapshotSigningPublicKeyPem)
+    ) {
+      throw new SnapshotIntegrityError("Remote GCS manifest failed Ed25519 signature verification.");
+    }
     const currentManifest = this.store.getMetadata();
     if (remoteManifest.sqliteSha256 === currentManifest.sqliteSha256) {
       return { updated: false, activeSha256: currentManifest.sqliteSha256 };
@@ -187,7 +196,11 @@ export class GcsSnapshotRefresher {
       await this.source.downloadToFile(this.sqliteObjectName, stagedSqlite);
 
       // Swap directly to immutable staged files so live SQLite inodes and read-only rootfs targets are never overwritten in-place.
-      this.store.swapFromVerifiedFiles(stagedSqlite, stagedManifest);
+      this.store.swapFromVerifiedFiles(
+        stagedSqlite,
+        stagedManifest,
+        this.snapshotSigningPublicKeyPem
+      );
       swapped = true;
     } finally {
       if (!swapped) {
@@ -213,6 +226,7 @@ export async function bootstrapSnapshotFromGcs(options: {
   readonly manifestObjectName?: string;
   readonly sqliteObjectName?: string;
   readonly stagingDir?: string;
+  readonly snapshotSigningPublicKeyPem?: string;
 }): Promise<{ readonly store: ReadOnlySnapshotStore; readonly stagedDir: string }> {
   const manifestObjectName = options.manifestObjectName ?? DEFAULT_MANIFEST_OBJECT_NAME;
   const sqliteObjectName = options.sqliteObjectName ?? DEFAULT_SQLITE_OBJECT_NAME;
@@ -242,7 +256,11 @@ export async function bootstrapSnapshotFromGcs(options: {
   try {
     await writeFile(stagedManifest, rawManifestText, "utf8");
     await options.source.downloadToFile(sqliteObjectName, stagedSqlite);
-    const store = ReadOnlySnapshotStore.open(stagedSqlite, stagedManifest);
+    const store = ReadOnlySnapshotStore.open(
+      stagedSqlite,
+      stagedManifest,
+      options.snapshotSigningPublicKeyPem
+    );
     opened = true;
     return { store, stagedDir: candidateDir };
   } finally {

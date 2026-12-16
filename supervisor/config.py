@@ -44,6 +44,8 @@ class SupervisorConfig(BaseModel, frozen=True):
     smtp_username: str | None = None
     smtp_password: str | None = None
     social_auto_draft_enabled: bool = False
+    snapshot_signing_private_key_pem: str | None = None
+    snapshot_signing_key_id: str | None = None
 
     @field_validator("http_max_retries", mode="before")
     @classmethod
@@ -131,6 +133,10 @@ def load_supervisor_config(env: Mapping[str, str]) -> SupervisorConfig:
         "minimal" if thinking_raw == "minimal" else "low"
     )
 
+    raw_signing_pem = (env.get("SNAPSHOT_SIGNING_PRIVATE_KEY_PEM") or "").strip()
+    signing_pem = raw_signing_pem.replace("\\n", "\n") if raw_signing_pem else None
+    signing_key_id = (env.get("SNAPSHOT_SIGNING_KEY_ID") or "").strip() or None
+
     return SupervisorConfig(
         auth_mode=auth_mode,
         gemini_api_key=gemini_api_key,
@@ -154,6 +160,8 @@ def load_supervisor_config(env: Mapping[str, str]) -> SupervisorConfig:
         smtp_username=(env.get("SMTP_USERNAME") or "").strip() or None,
         smtp_password=(env.get("SMTP_PASSWORD") or "").strip() or None,
         social_auto_draft_enabled=_is_truthy(env.get("SOCIAL_AUTO_DRAFT_ENABLED")),
+        snapshot_signing_private_key_pem=signing_pem,
+        snapshot_signing_key_id=signing_key_id,
     )
 
 
@@ -168,6 +176,7 @@ def scrub_secrets(text: str, config: SupervisorConfig) -> str:
                 config.github_token,
                 config.resend_api_key,
                 config.smtp_password,
+                config.snapshot_signing_private_key_pem,
             )
             if val and val.strip()
         },

@@ -1,6 +1,9 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import { isIP } from "node:net";
+import { createHash, createPublicKey, timingSafeEqual, verify as cryptoVerify } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { z } from "zod";
 import type { AppConfig } from "../config.js";
+import { strictFetchJson } from "../http/strict_fetch.js";
 
 export const MCP_OAUTH_SPEC_VERSION = "2026-07-28" as const;
 
@@ -181,4 +184,235 @@ export function validateOAuthAccessTokenClaims(
     return { ok: false, reason: "Access token is not yet valid ('nbf' is in the future)." };
   }
   return { ok: true };
+}
+
+const CIMD_PRIVATE_BLOCKLIST = new BlockList();
+CIMD_PRIVATE_BLOCKLIST.addSubnet("0.0.0.0", 8, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("10.0.0.0", 8, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("100.64.0.0", 10, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("127.0.0.0", 8, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("169.254.0.0", 16, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("172.16.0.0", 12, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("192.168.0.0", 16, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("224.0.0.0", 4, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("240.0.0.0", 4, "ipv4");
+CIMD_PRIVATE_BLOCKLIST.addAddress("::", "ipv6");
+CIMD_PRIVATE_BLOCKLIST.addAddress("::1", "ipv6");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("fc00::", 7, "ipv6");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("fe80::", 10, "ipv6");
+CIMD_PRIVATE_BLOCKLIST.addSubnet("ff00::", 8, "ipv6");
+
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const version = isIP(ip);
+  if (version === 0) {
+    return true;
+  }
+  if (version === 4) {
+    return CIMD_PRIVATE_BLOCKLIST.check(ip, "ipv4");
+  }
+  const lower = ip.toLowerCase();
+  if (lower.startsWith("::ffff:")) {
+    const mappedV4 = lower.slice("::ffff:".length);
+    if (isIP(mappedV4) === 4) {
+      return CIMD_PRIVATE_BLOCKLIST.check(mappedV4, "ipv4");
+    }
+  }
+  return CIMD_PRIVATE_BLOCKLIST.check(ip, "ipv6");
+}
+
+export async function validateClientIdMetadataDocumentUrlWithDns(
+  clientIdUrl: string,
+  resolveHostFn?: (hostname: string) => Promise<ReadonlyArray<{ readonly address: string }>>
+): Promise<ValidationCheckResult> {
+  const syntaxCheck = validateClientIdMetadataDocumentUrl(clientIdUrl);
+  if (!syntaxCheck.ok) {
+    return syntaxCheck;
+  }
+  const hostname = new URL(clientIdUrl).hostname.replace(/^\[|\]$/g, "");
+  let resolved: ReadonlyArray<{ readonly address: string }>;
+  try {
+    resolved = resolveHostFn
+      ? await resolveHostFn(hostname)
+      : await lookup(hostname, { all: true });
+  } catch {
+    return { ok: false, reason: "CIMD hostname DNS resolution failed." };
+  }
+  if (resolved.length === 0) {
+    return { ok: false, reason: "CIMD hostname resolved to zero IP addresses." };
+  }
+  for (const record of resolved) {
+    if (isBlockedIpAddress(record.address)) {
+      return {
+        ok: false,
+        reason: "CIMD hostname resolves to a blocked private, loopback, or link-local IP address.",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+interface JwkRecord {
+  readonly kty?: string;
+  readonly kid?: string;
+  readonly alg?: string;
+  readonly use?: string;
+  readonly [key: string]: unknown;
+}
+
+const ALLOWED_JWT_ALGS = new Set(["RS256", "ES256", "EdDSA"]);
+const JWKS_CACHE_TTL_MS = 300_000;
+const JwksResponseSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+});
+const jwksCache = new Map<string, { readonly expiresAtMs: number; readonly keys: readonly JwkRecord[] }>();
+
+export type OAuthJwtVerificationResult =
+  | {
+      readonly ok: true;
+      readonly subject?: string;
+      readonly scopes: readonly string[];
+      readonly claims: Record<string, unknown>;
+    }
+  | { readonly ok: false; readonly reason: string };
+
+export async function verifyOAuthJwtAccessToken(
+  token: string,
+  options: {
+    readonly issuer: string;
+    readonly jwksUri: string;
+    readonly expectedResource: string;
+    readonly fetchImpl?: typeof fetch;
+    readonly nowEpochSeconds?: number;
+  }
+): Promise<OAuthJwtVerificationResult> {
+  const parts = token.trim().split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { ok: false, reason: "Malformed OAuth JWT access token." };
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  let header: Record<string, unknown>;
+  let claims: Record<string, unknown>;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8")) as Record<string, unknown>;
+    claims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return { ok: false, reason: "Invalid OAuth JWT base64url JSON encoding." };
+  }
+
+  const alg = typeof header["alg"] === "string" ? header["alg"] : "";
+  if (!ALLOWED_JWT_ALGS.has(alg)) {
+    return {
+      ok: false,
+      reason: `Unsupported or insecure JWT algorithm '${alg || "none"}'; expected RS256, ES256, or EdDSA.`,
+    };
+  }
+  const kid = typeof header["kid"] === "string" ? header["kid"] : undefined;
+
+  const nowMs = (options.nowEpochSeconds ?? Math.floor(Date.now() / 1000)) * 1000;
+  let cached = jwksCache.get(options.jwksUri);
+  const findCandidateKeys = (keys: readonly JwkRecord[]): readonly JwkRecord[] =>
+    keys.filter((k) => {
+      if (k.use && k.use !== "sig") {
+        return false;
+      }
+      if (kid && k.kid !== kid) {
+        return false;
+      }
+      if (k.alg && k.alg !== alg) {
+        return false;
+      }
+      return true;
+    });
+
+  if (!cached || cached.expiresAtMs <= nowMs || (kid && findCandidateKeys(cached.keys).length === 0)) {
+    try {
+      const jwks = await strictFetchJson(
+        options.jwksUri,
+        {
+          method: "GET",
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        },
+        JwksResponseSchema
+      );
+      const keys = jwks.keys as readonly JwkRecord[];
+      cached = { expiresAtMs: nowMs + JWKS_CACHE_TTL_MS, keys };
+      jwksCache.set(options.jwksUri, cached);
+    } catch {
+      return { ok: false, reason: "Failed to fetch Authorization Server JWKS." };
+    }
+  }
+
+  const candidates = findCandidateKeys(cached.keys);
+  if (candidates.length === 0) {
+    return { ok: false, reason: "No matching signing JWK found in JWKS." };
+  }
+
+  const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "ascii");
+  const signatureBytes = Buffer.from(sigB64, "base64url");
+  let signatureValid = false;
+
+  for (const jwk of candidates) {
+    try {
+      const keyObj = createPublicKey({
+        key: jwk as unknown as import("node:crypto").JsonWebKey,
+        format: "jwk",
+      });
+      if (alg === "RS256") {
+        signatureValid = cryptoVerify("sha256", signingInput, keyObj, signatureBytes);
+      } else if (alg === "ES256") {
+        signatureValid = cryptoVerify(
+          "sha256",
+          signingInput,
+          { key: keyObj, dsaEncoding: "ieee-p1363" },
+          signatureBytes
+        );
+      } else {
+        signatureValid = cryptoVerify(null, signingInput, keyObj, signatureBytes);
+      }
+      if (signatureValid) {
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (!signatureValid) {
+    return { ok: false, reason: "OAuth JWT signature verification failed." };
+  }
+
+  const claimCheck = validateOAuthAccessTokenClaims(
+    {
+      ...(typeof claims["iss"] === "string" ? { iss: claims["iss"] } : {}),
+      ...(typeof claims["aud"] === "string" || Array.isArray(claims["aud"])
+        ? { aud: claims["aud"] as string | string[] }
+        : {}),
+      ...(typeof claims["exp"] === "number" ? { exp: claims["exp"] } : {}),
+      ...(typeof claims["nbf"] === "number" ? { nbf: claims["nbf"] } : {}),
+    },
+    {
+      expectedIssuer: options.issuer,
+      expectedResource: options.expectedResource,
+      nowSec: Math.floor(nowMs / 1000),
+    }
+  );
+  if (!claimCheck.ok) {
+    return claimCheck;
+  }
+
+  const scopeStr = typeof claims["scope"] === "string" ? claims["scope"] : "";
+  const scopes = scopeStr
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const subject = typeof claims["sub"] === "string" ? claims["sub"] : undefined;
+
+  return {
+    ok: true,
+    ...(subject !== undefined ? { subject } : {}),
+    scopes,
+    claims,
+  };
 }

@@ -101,6 +101,7 @@ def _sample_drift_report(pack_id: str = "tariff") -> UpstreamDriftReport:
 class FakeGcsStorageClient:
     def __init__(self) -> None:
         self.uploads: list[tuple[str, str, str, Any]] = []
+        self.texts: dict[tuple[str, str], str] = {}
 
     def bucket(self, name: str) -> Any:
         parent = self
@@ -108,6 +109,12 @@ class FakeGcsStorageClient:
         class FakeBlob:
             def __init__(self, obj_name: str) -> None:
                 self._obj_name = obj_name
+
+            def exists(self, *, retry: Any = None) -> bool:
+                return (name, self._obj_name) in parent.texts
+
+            def download_as_text(self, *, encoding: str = "utf-8", retry: Any = None) -> str:
+                return parent.texts[(name, self._obj_name)]
 
             def upload_from_filename(self, filename: str, *, content_type: str, retry: Any) -> None:
                 parent.uploads.append((name, self._obj_name, content_type, retry))
@@ -850,7 +857,7 @@ def test_runner_halts_with_dead_letter_on_fetch_http_timeout_build_and_publish_e
             production_payload=_sample_production_payload(),
         ),
         verification_gate_fn=lambda r, s: VerificationGateResult(passed=True),
-        gcs_publisher=FailingGcsPublisher(cfg.gcs_snapshot_bucket),
+        gcs_publisher=FailingGcsPublisher(cfg.gcs_snapshot_bucket, storage_client=FakeGcsStorageClient()),
         dead_letter_sender=lambda c, p: letters_5.append(p),
     )
     assert out_5.exit_code == 1

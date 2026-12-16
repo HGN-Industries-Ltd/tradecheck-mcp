@@ -16,5 +16,12 @@
 5. **Container Hardening:**
    - Multi-stage `node:22-alpine` image with zero native C++ build toolchains (`node:sqlite` built-in), non-root `paidmcp` user (UID 1001), and read-only root filesystem compatibility (`/tmp` ephemeral only).
 
-## Reporting a Vulnerability
-Please report security issues privately via email to the repository maintainers with reproduction steps and affected endpoints. Do not disclose active vulnerabilities publicly before a patched release is deployed.
+## Canonical MCP Tool Integrity & Attestation
+- **Canonical Tools List SHA-256 Digest (20 tools across 7 packs):** `ba24dcb9b487cfe6746dcb1a8bdbb943645aca79566be24330df74fabf547d1d`
+- Computed deterministically at startup over ASCII-sorted MCP tool descriptors (`tools/list`) using canonical JSON and SHA-256. Published dynamically via `/llms.txt` and `/status`.
+
+## Reporting a Vulnerability & EU Cyber Resilience Act (CRA) Disclosure
+- **Security Contact:** [`ops@hgn.industries`](mailto:ops@hgn.industries)
+- **RFC 9116 Policy:** `https://mcp.hgn.industries/.well-known/security.txt`
+- **Coordinated Vulnerability Disclosure:** Please report suspected security vulnerabilities or actively exploited weaknesses privately to `ops@hgn.industries` with reproduction steps and affected endpoints. We acknowledge reports promptly and coordinate remediation prior to public disclosure.
+- **EU CRA Reporting Readiness:** Where applicable for actively exploited vulnerabilities or severe security incidents affecting the service or distributed components, HGN Industries Ltd maintains incident response runbooks aligned with 24-hour early-warning and 72-hour vulnerability notification timelines.

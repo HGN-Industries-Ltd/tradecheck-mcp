@@ -1,12 +1,12 @@
-FROM node:22-alpine AS builder
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 
 WORKDIR /app
-COPY package.json package-lock.json* tsconfig.json ./
-RUN npm ci
+COPY .npmrc package.json package-lock.json tsconfig.json ./
+RUN npm ci --ignore-scripts && npm rebuild re2 --ignore-scripts=false
 COPY src ./src
 RUN npm run build
 
-FROM node:22-alpine
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 
 WORKDIR /app
 ENV NODE_ENV=production \
@@ -16,8 +16,8 @@ ENV NODE_ENV=production \
     SNAPSHOT_MANIFEST_PATH=/app/data/snapshot_manifest.json \
     LEDGER_LOCAL_PATH=/tmp/paidmcp_ledger.jsonl
 
-COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY .npmrc package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm rebuild re2 --ignore-scripts=false && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY public ./public
 

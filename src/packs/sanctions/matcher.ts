@@ -1,7 +1,10 @@
 const COMBINING_DIACRITICS_RE = /\p{M}+/gu;
+const INVISIBLE_FORMAT_RE = /\p{Cf}/gu;
 const NON_ALNUM_RE = /[^a-z0-9\s]+/g;
 const MULTI_SPACE_RE = /\s+/g;
 
+const PRE_POST_NFKD_MAX_CHARS = 256;
+const MAX_ENTITY_TOKENS = 32;
 const MAX_NORMALIZED_LENGTH = 200;
 const JARO_WINKLER_WEIGHT = 0.7;
 const LEVENSHTEIN_WEIGHT = 0.3;
@@ -40,12 +43,22 @@ export interface PreparedCandidate {
 }
 
 export function normalizeEntityText(value: string): string {
-  const folded = value.normalize("NFKD").replace(COMBINING_DIACRITICS_RE, "");
+  const boundedRaw =
+    value.length > PRE_POST_NFKD_MAX_CHARS ? value.slice(0, PRE_POST_NFKD_MAX_CHARS) : value;
+  const withoutInvisible = boundedRaw.replace(INVISIBLE_FORMAT_RE, "");
+  const nfkd = withoutInvisible.normalize("NFKD");
+  const boundedNfkd =
+    nfkd.length > PRE_POST_NFKD_MAX_CHARS ? nfkd.slice(0, PRE_POST_NFKD_MAX_CHARS) : nfkd;
+  const folded = boundedNfkd.replace(COMBINING_DIACRITICS_RE, "");
   const stripped = folded.toLowerCase().replace(NON_ALNUM_RE, " ");
   const collapsed = stripped.replace(MULTI_SPACE_RE, " ").trim();
-  return collapsed.length > MAX_NORMALIZED_LENGTH
-    ? collapsed.slice(0, MAX_NORMALIZED_LENGTH).trimEnd()
-    : collapsed;
+  if (collapsed.length === 0) {
+    return "";
+  }
+  const tokenCapped = collapsed.split(" ").slice(0, MAX_ENTITY_TOKENS).join(" ");
+  return tokenCapped.length > MAX_NORMALIZED_LENGTH
+    ? tokenCapped.slice(0, MAX_NORMALIZED_LENGTH).trimEnd()
+    : tokenCapped;
 }
 
 export function sortNormalizedTokens(normalized: string): string {

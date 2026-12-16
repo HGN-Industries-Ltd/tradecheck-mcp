@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const MAX_VALIDATION_ISSUES = 200;
 export const MAX_POINTER_LENGTH = 512;
-export const MAX_TRAVERSAL_DEPTH = 64;
+export const MAX_TRAVERSAL_DEPTH = 32;
 
 export const ValidationIssueSchema = z
   .object({

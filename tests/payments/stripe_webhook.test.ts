@@ -152,7 +152,7 @@ describe("handleStripeWebhook", () => {
     expect(sendApiKeyEmail.mock.calls[1]?.[0]?.tier).toBe("credit_pack");
     expect(sendApiKeyEmail.mock.calls[1]?.[0]?.callsRemaining).toBe(CREDIT_PACK_INCLUDED_CALLS);
 
-    // Metadata tier + included_calls override
+    // Untrusted session metadata.included_calls MUST be ignored; server grants fixed catalog quota
     const metaEvent = signStripeEvent({
       id: "evt_meta_1",
       object: "event",
@@ -177,7 +177,7 @@ describe("handleStripeWebhook", () => {
     const revealedMeta = await store.revealCheckoutKeyOnce("cs_test_meta_12345678");
     expect(revealedMeta.status).toBe("revealed");
     if (revealedMeta.status === "revealed") {
-      expect(revealedMeta.callsRemaining).toBe(500);
+      expect(revealedMeta.callsRemaining).toBe(CREDIT_PACK_INCLUDED_CALLS);
     }
   });
 

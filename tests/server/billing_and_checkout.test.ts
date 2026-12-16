@@ -91,7 +91,7 @@ describe("B2B Checkout Attestation Gate, 1-Click Billing Portal & OAuth Discover
     // GET /checkout shows unchecked B2B checkbox and hash-pinned form-action 'self' CSP
     const getCheckout = await fetch(`${baseUrl}/checkout?plan=pro_monthly`);
     expect(getCheckout.status).toBe(200);
-    expect(getCheckout.headers.get("cache-control")).toBe("no-store");
+    expect(getCheckout.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     expect(getCheckout.headers.get("content-security-policy")).toContain("form-action 'self'");
     const checkoutHtml = await getCheckout.text();
     expect(checkoutHtml).toContain('name="b2b_attestation"');
@@ -151,7 +151,7 @@ describe("B2B Checkout Attestation Gate, 1-Click Billing Portal & OAuth Discover
 
     const getBilling = await fetch(`${baseUrl}/billing`);
     expect(getBilling.status).toBe(200);
-    expect(getBilling.headers.get("cache-control")).toBe("no-store");
+    expect(getBilling.headers.get("cache-control")).toBe("private, no-store, no-cache, max-age=0, must-revalidate");
     const billingHtml = await getBilling.text();
     expect(billingHtml).toContain("https://billing.stripe.com/p/login/test_portal");
     expect(billingHtml).toContain('action="/billing/portal"');

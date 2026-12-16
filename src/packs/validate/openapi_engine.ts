@@ -1,12 +1,16 @@
+import { isIP } from "node:net";
 import Ajv2020Import, {
   type Ajv2020 as Ajv2020Instance,
   type ErrorObject,
   type Options as AjvOptions,
   type ValidateFunction,
 } from "ajv/dist/2020.js";
+import ajvRe2Import from "ajv/dist/runtime/re2.js";
 import addFormatsImport, { type FormatsPlugin } from "ajv-formats";
+import { isBlockedIpAddress } from "../../auth/mcp_oauth.js";
 import { OGL_V3_ATTRIBUTIONS, buildSnapshotAccuracyNotice } from "../../compliance/attributions.js";
 import type { ReadOnlySnapshotStore } from "../../storage/snapshot_store.js";
+import { sanitizePreview64 } from "../../tools/error_sanitizer.js";
 import {
   MAX_POINTER_LENGTH,
   MAX_TRAVERSAL_DEPTH,
@@ -18,6 +22,11 @@ import {
 } from "./schemas.js";
 
 type Ajv2020Constructor = new (opts?: AjvOptions) => Ajv2020Instance;
+type RegExpEngine = NonNullable<NonNullable<AjvOptions["code"]>["regExp"]>;
+
+const MAX_REF_HOPS = 16;
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const BLOCKED_INTERNAL_HOSTNAMES = new Set(["localhost", "metadata.google.internal"]);
 
 const HTTP_METHODS = [
   "get",
@@ -50,6 +59,43 @@ function resolveCjsDefault<T>(imported: unknown, label: string): T {
 
 const Ajv2020Ctor = resolveCjsDefault<Ajv2020Constructor>(Ajv2020Import, "ajv/dist/2020.js");
 const applyAjvFormats = resolveCjsDefault<FormatsPlugin>(addFormatsImport, "ajv-formats");
+const ajvRe2Engine = resolveCjsDefault<RegExpEngine>(ajvRe2Import, "ajv/dist/runtime/re2.js");
+
+function isSsrfBlockedUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith("/")) {
+    return false;
+  }
+  if (trimmed.startsWith("//")) {
+    return true;
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return false;
+  }
+  const normalizedForParse = trimmed.replace(/\{[^}]+\}/g, "placeholder");
+  if (!URL.canParse(normalizedForParse)) {
+    return true;
+  }
+  const parsed = new URL(normalizedForParse);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return true;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const bareHost =
+    hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  if (
+    !hostname ||
+    BLOCKED_INTERNAL_HOSTNAMES.has(bareHost) ||
+    bareHost.endsWith(".localhost") ||
+    bareHost.endsWith(".local") ||
+    bareHost.endsWith(".internal") ||
+    bareHost.endsWith(".arpa") ||
+    (isIP(bareHost) !== 0 && isBlockedIpAddress(bareHost))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -151,51 +197,127 @@ function decodePointerSegment(rawSegment: string): string | null {
   return percentDecoded.replace(/~1/g, "/").replace(/~0/g, "~");
 }
 
-function resolveLocalJsonPointer(document: Record<string, unknown>, ref: string): boolean {
+function resolveLocalJsonPointerTarget(
+  document: Record<string, unknown>,
+  ref: string
+): { readonly found: true; readonly target: unknown } | { readonly found: false } {
   if (ref === "#") {
-    return true;
+    return { found: true, target: document };
   }
   if (!ref.startsWith("#/")) {
-    return false;
+    return { found: false };
   }
   const rawSegments = ref.slice(2).split("/");
   let current: unknown = document;
 
   for (const rawSegment of rawSegments) {
     const decoded = decodePointerSegment(rawSegment);
-    if (decoded === null) {
-      return false;
+    if (decoded === null || FORBIDDEN_OBJECT_KEYS.has(decoded)) {
+      return { found: false };
     }
     if (Array.isArray(current)) {
       if (!ARRAY_INDEX_RE.test(decoded)) {
-        return false;
+        return { found: false };
       }
       const index = Number(decoded);
       if (index >= current.length) {
-        return false;
+        return { found: false };
       }
       current = current[index];
     } else if (isPlainRecord(current)) {
       if (!Object.prototype.hasOwnProperty.call(current, decoded)) {
-        return false;
+        return { found: false };
       }
       current = current[decoded];
     } else {
-      return false;
+      return { found: false };
     }
   }
 
-  return true;
+  return { found: true, target: current };
+}
+
+function validateRefChain(
+  document: Record<string, unknown>,
+  initialRef: string
+):
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly ruleId:
+        | "openapi31.unresolved_local_ref"
+        | "openapi31.circular_ref"
+        | "openapi31.ref_hop_limit_exceeded"
+        | "openapi31.external_ref_blocked";
+      readonly message: string;
+    } {
+  let currentRef = initialRef;
+  const seen = new Set<string>([initialRef]);
+  for (let hop = 0; hop <= MAX_REF_HOPS; hop += 1) {
+    if (!currentRef.startsWith("#")) {
+      return {
+        ok: false,
+        ruleId: "openapi31.external_ref_blocked",
+        message: `External or non-local $ref '${sanitizePreview64(currentRef)}' is forbidden.`,
+      };
+    }
+    const resolved = resolveLocalJsonPointerTarget(document, currentRef);
+    if (!resolved.found) {
+      return {
+        ok: false,
+        ruleId: "openapi31.unresolved_local_ref",
+        message: `Unresolved local $ref pointer '${sanitizePreview64(currentRef)}'.`,
+      };
+    }
+    if (
+      isPlainRecord(resolved.target) &&
+      Object.prototype.hasOwnProperty.call(resolved.target, "$ref") &&
+      typeof resolved.target["$ref"] === "string"
+    ) {
+      const nextRef = resolved.target["$ref"];
+      if (!nextRef.startsWith("#")) {
+        return {
+          ok: false,
+          ruleId: "openapi31.external_ref_blocked",
+          message: `External or non-local $ref '${sanitizePreview64(nextRef)}' is forbidden.`,
+        };
+      }
+      if (seen.has(nextRef)) {
+        return {
+          ok: false,
+          ruleId: "openapi31.circular_ref",
+          message: `Circular local $ref chain detected at '${sanitizePreview64(nextRef)}'.`,
+        };
+      }
+      if (hop + 1 >= MAX_REF_HOPS) {
+        return {
+          ok: false,
+          ruleId: "openapi31.ref_hop_limit_exceeded",
+          message: `Local $ref chain exceeded maximum hop limit (${MAX_REF_HOPS}).`,
+        };
+      }
+      seen.add(nextRef);
+      currentRef = nextRef;
+      continue;
+    }
+    return { ok: true };
+  }
+  return {
+    ok: false,
+    ruleId: "openapi31.ref_hop_limit_exceeded",
+    message: `Local $ref chain exceeded maximum hop limit (${MAX_REF_HOPS}).`,
+  };
 }
 
 function formatAjvError(err: ErrorObject): string {
   const base = err.message ?? "Schema constraint violation";
   const params = err.params as Record<string, unknown>;
   if (err.keyword === "additionalProperties" && typeof params["additionalProperty"] === "string") {
-    return `${base} ('${params["additionalProperty"]}')`;
+    return `${base} ('${sanitizePreview64(params["additionalProperty"])}')`;
   }
   if (err.keyword === "enum" && Array.isArray(params["allowedValues"])) {
-    return `${base}: ${(params["allowedValues"] as unknown[]).map(String).join(", ")}`;
+    const safeValues = (params["allowedValues"] as unknown[]).map((v) => sanitizePreview64(v)).join(", ");
+    return `${base}: ${safeValues}`;
   }
   return base;
 }
@@ -246,24 +368,45 @@ function collectLocalRefIssues(
   }
 
   const record = node as Record<string, unknown>;
-  const refValue = record["$ref"];
-  if (typeof refValue === "string" && refValue.startsWith("#")) {
-    if (!resolveLocalJsonPointer(root, refValue)) {
-      collector.add({
-        pointer: appendPointerSegment(pointer, "$ref"),
-        severity: "error",
-        ruleId: "openapi31.unresolved_local_ref",
-        message: `Unresolved local $ref pointer '${refValue}'.`,
-      });
+  if (Object.prototype.hasOwnProperty.call(record, "$ref")) {
+    const refValue = record["$ref"];
+    if (typeof refValue === "string") {
+      const refResult = validateRefChain(root, refValue);
+      if (!refResult.ok) {
+        collector.add({
+          pointer: appendPointerSegment(pointer, "$ref"),
+          severity: "error",
+          ruleId: refResult.ruleId,
+          message: refResult.message,
+        });
+      }
     }
   }
 
-  for (const [key, child] of Object.entries(record)) {
+  for (const key of Object.getOwnPropertyNames(record)) {
     if (collector.isTruncated()) {
       return;
     }
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      collector.add({
+        pointer: appendPointerSegment(pointer, key),
+        severity: "error",
+        ruleId: "openapi31.forbidden_key",
+        message: `Forbidden prototype pollution key '${sanitizePreview64(key)}' is not allowed.`,
+      });
+      continue;
+    }
     if (key === "$ref") {
       continue;
+    }
+    const child = record[key];
+    if (key === "url" && typeof child === "string" && isSsrfBlockedUrl(child)) {
+      collector.add({
+        pointer: appendPointerSegment(pointer, key),
+        severity: "error",
+        ruleId: "openapi31.ssrf_url_blocked",
+        message: `Server or callback URL '${sanitizePreview64(child)}' targets a forbidden scheme or private/internal host.`,
+      });
     }
     collectLocalRefIssues(
       root,
@@ -328,7 +471,7 @@ function checkSecurityRequirements(
           pointer: appendPointerSegment(reqPointer, schemeName),
           severity: "error",
           ruleId: "openapi31.unknown_security_scheme",
-          message: `Security requirement references undeclared securityScheme '${schemeName}'.`,
+          message: `Security requirement references undeclared securityScheme '${sanitizePreview64(schemeName)}'.`,
         });
       }
     }
@@ -380,7 +523,7 @@ export class OpenApi31ValidatorEngine {
             pointer: opIdPointer,
             severity: "error",
             ruleId: "openapi31.duplicate_operation_id",
-            message: `Duplicate operationId '${operationId}' (first declared at '${firstPointer}').`,
+            message: `Duplicate operationId '${sanitizePreview64(operationId)}' (first declared at '${sanitizePreview64(firstPointer)}').`,
           });
         } else {
           seenOperationIds.set(operationId, opIdPointer);
@@ -506,7 +649,12 @@ export class OpenApi31ValidatorEngine {
       return { validateSchema: this.cachedValidator, snapshotSha256 };
     }
     const rulePack = this.store.getValidationRulePack("openapi_31");
-    const ajv = new Ajv2020Ctor({ allErrors: true, strict: false });
+    const ajv = new Ajv2020Ctor({
+      allErrors: true,
+      strict: false,
+      $data: false,
+      code: { regExp: ajvRe2Engine },
+    });
     applyAjvFormats(ajv as unknown as Parameters<FormatsPlugin>[0]);
     const validateSchema = ajv.compile(rulePack.schema);
     this.cachedSnapshotSha256 = snapshotSha256;

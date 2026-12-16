@@ -8,6 +8,7 @@ import type {
   SanctionsEntryRecord,
   UkCompanyRecord,
 } from "../../storage/snapshot_store.js";
+import { sanitizePreview64 } from "../../tools/error_sanitizer.js";
 import {
   normalizeEntityText,
   prepareCandidate,
@@ -213,7 +214,7 @@ export function checkUkEntityCompliance(
     ruleTrace.push(
       companyRow !== null
         ? `COMPANY_LOOKUP_BY_NUMBER_HIT:${companyRow.companyNumber}`
-        : `COMPANY_LOOKUP_BY_NUMBER_MISS:${input.companyNumber}`
+        : `COMPANY_LOOKUP_BY_NUMBER_MISS:${sanitizePreview64(input.companyNumber)}`
     );
   } else if (input.companyName !== undefined) {
     const normalizedName = normalizeEntityText(input.companyName);
@@ -221,7 +222,7 @@ export function checkUkEntityCompliance(
     ruleTrace.push(
       companyRow !== null
         ? `COMPANY_LOOKUP_BY_NAME_HIT:${companyRow.companyNumber}`
-        : `COMPANY_LOOKUP_BY_NAME_MISS:${input.companyName}`
+        : `COMPANY_LOOKUP_BY_NAME_MISS:${sanitizePreview64(input.companyName)}`
     );
   }
 

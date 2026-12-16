@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { z } from "zod";
+import { sanitizePreview64 } from "../tools/error_sanitizer.js";
 
 const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire("node:sqlite") as typeof import("node:sqlite");
@@ -13,10 +14,43 @@ export const SnapshotManifestSchema = z
     builtAtUtc: z.string().datetime(),
     sqliteSha256: z.string().regex(/^[a-f0-9]{64}$/),
     rowCounts: z.record(z.string(), z.number().int().nonnegative()),
+    ed25519Signature: z.string().min(1).optional(),
+    ed25519KeyId: z.string().min(1).optional(),
   })
   .strict();
 
 export type SnapshotManifest = z.infer<typeof SnapshotManifestSchema>;
+
+export function canonicalManifestSigningPayload(
+  manifest: Pick<SnapshotManifest, "schemaVersion" | "builtAtUtc" | "sqliteSha256" | "rowCounts">
+): string {
+  const sortedRowCounts: Record<string, number> = {};
+  for (const key of Object.keys(manifest.rowCounts).sort()) {
+    sortedRowCounts[key] = manifest.rowCounts[key]!;
+  }
+  return JSON.stringify({
+    builtAtUtc: manifest.builtAtUtc,
+    rowCounts: sortedRowCounts,
+    schemaVersion: manifest.schemaVersion,
+    sqliteSha256: manifest.sqliteSha256,
+  });
+}
+
+export function verifyManifestEd25519Signature(
+  manifest: SnapshotManifest,
+  publicKeyPem: string
+): boolean {
+  if (!manifest.ed25519Signature) {
+    return false;
+  }
+  const sigBytes = Buffer.from(manifest.ed25519Signature, "base64");
+  if (sigBytes.byteLength !== 64) {
+    return false;
+  }
+  const payload = canonicalManifestSigningPayload(manifest);
+  const keyObj = createPublicKey(publicKeyPem);
+  return cryptoVerify(null, Buffer.from(payload, "utf8"), keyObj, sigBytes);
+}
 
 export class SnapshotIntegrityError extends Error {
   constructor(message: string) {
@@ -30,10 +64,12 @@ export class SnapshotMissError extends Error {
   readonly lookupKey: string;
 
   constructor(domain: string, lookupKey: string) {
-    super(`Snapshot does not contain ${domain} record for '${lookupKey}'.`);
+    const safeDomain = sanitizePreview64(domain);
+    const safeKey = sanitizePreview64(lookupKey);
+    super(`Snapshot does not contain ${safeDomain} record for '${safeKey}'.`);
     this.name = "SnapshotMissError";
-    this.domain = domain;
-    this.lookupKey = lookupKey;
+    this.domain = safeDomain;
+    this.lookupKey = safeKey;
   }
 }
 
@@ -202,7 +238,8 @@ function computeFileSha256(filePath: string): string {
 
 function loadVerifiedDatabase(
   sqlitePath: string,
-  manifestPath: string
+  manifestPath: string,
+  publicKeyPem?: string
 ): { db: DatabaseSyncType; manifest: SnapshotManifest } {
   if (!existsSync(sqlitePath)) {
     throw new SnapshotIntegrityError(`SQLite snapshot not found at '${sqlitePath}'.`);
@@ -225,6 +262,11 @@ function loadVerifiedDatabase(
   if (!parsed.success) {
     throw new SnapshotIntegrityError(
       `Invalid snapshot manifest at '${manifestPath}': ${parsed.error.message}`
+    );
+  }
+  if (publicKeyPem && !verifyManifestEd25519Signature(parsed.data, publicKeyPem)) {
+    throw new SnapshotIntegrityError(
+      `Snapshot manifest Ed25519 signature verification failed for '${manifestPath}'.`
     );
   }
   const actualSha = computeFileSha256(sqlitePath);
@@ -307,13 +349,21 @@ export class ReadOnlySnapshotStore {
     this.hasUkValidityEndDateColumn = detectUkValidityEndDateColumn(db);
   }
 
-  static open(sqlitePath: string, manifestPath: string): ReadOnlySnapshotStore {
-    const { db, manifest } = loadVerifiedDatabase(sqlitePath, manifestPath);
+  static open(
+    sqlitePath: string,
+    manifestPath: string,
+    publicKeyPem?: string
+  ): ReadOnlySnapshotStore {
+    const { db, manifest } = loadVerifiedDatabase(sqlitePath, manifestPath, publicKeyPem);
     return new ReadOnlySnapshotStore(db, manifest);
   }
 
-  swapFromVerifiedFiles(newSqlitePath: string, newManifestPath: string): void {
-    const next = loadVerifiedDatabase(newSqlitePath, newManifestPath);
+  swapFromVerifiedFiles(
+    newSqlitePath: string,
+    newManifestPath: string,
+    publicKeyPem?: string
+  ): void {
+    const next = loadVerifiedDatabase(newSqlitePath, newManifestPath, publicKeyPem);
     const previous = this.db;
     this.db = next.db;
     this.manifest = next.manifest;

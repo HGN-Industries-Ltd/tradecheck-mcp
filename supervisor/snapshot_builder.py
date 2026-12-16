@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -8,13 +9,108 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_SQL_PATH = REPO_ROOT / "src" / "storage" / "schema.sql"
 SNAPSHOT_SCHEMA_VERSION = "1.0.0"
+
+CORE_ROW_DROP_GUARD_TABLES: tuple[str, ...] = (
+    "uk_tariff_commodities",
+    "us_hts_commodities",
+    "us_trade_remedies",
+    "sanctions_entries",
+    "sanctions_aliases",
+    "uk_companies",
+    "validation_rule_packs",
+    "gpdo_statutory_rules",
+    "cbam_cn_rules",
+    "aml_country_risk",
+    "export_control_entries",
+    "export_control_cn_correlations",
+)
+
+
+class SnapshotRowDropError(RuntimeError):
+    """Raised when a candidate snapshot drops >5% of rows from a previously populated table."""
+
+
+def canonical_manifest_signing_payload(manifest: Mapping[str, Any]) -> bytes:
+    row_counts = manifest["rowCounts"]
+    sorted_row_counts = {str(key): int(row_counts[key]) for key in sorted(row_counts.keys())}
+    canonical_obj = {
+        "builtAtUtc": str(manifest["builtAtUtc"]),
+        "rowCounts": sorted_row_counts,
+        "schemaVersion": str(manifest["schemaVersion"]),
+        "sqliteSha256": str(manifest["sqliteSha256"]),
+    }
+    return json.dumps(canonical_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def sign_manifest_ed25519(
+    manifest: Mapping[str, Any],
+    private_key_pem: str,
+    key_id: str | None = None,
+) -> dict[str, Any]:
+    key = load_pem_private_key(private_key_pem.encode("utf-8"), password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise TypeError("Snapshot signing key must be an Ed25519 private key.")
+    payload = canonical_manifest_signing_payload(manifest)
+    signature_b64 = base64.b64encode(key.sign(payload)).decode("ascii")
+    signed = dict(manifest)
+    signed["ed25519Signature"] = signature_b64
+    if key_id:
+        signed["ed25519KeyId"] = key_id
+    return signed
+
+
+def verify_manifest_ed25519(manifest: Mapping[str, Any], public_key_pem: str) -> bool:
+    sig_raw = manifest.get("ed25519Signature")
+    if not isinstance(sig_raw, str) or not sig_raw.strip():
+        return False
+    sig_bytes = base64.b64decode(sig_raw.strip(), validate=True)
+    if len(sig_bytes) != 64:
+        return False
+    key = load_pem_public_key(public_key_pem.encode("utf-8"))
+    if not isinstance(key, Ed25519PublicKey):
+        raise TypeError("Snapshot verification key must be an Ed25519 public key.")
+    payload = canonical_manifest_signing_payload(manifest)
+    try:
+        key.verify(sig_bytes, payload)
+        return True
+    except InvalidSignature:
+        return False
+
+
+def enforce_row_drop_guard(
+    new_counts: Mapping[str, int],
+    previous_counts: Mapping[str, int],
+    *,
+    max_drop_ratio: float = 0.05,
+) -> None:
+    violations: list[str] = []
+    for table, prev_raw in sorted(previous_counts.items()):
+        prev_val = int(prev_raw)
+        if prev_val <= 0:
+            continue
+        new_val = int(new_counts.get(table, 0))
+        if new_val < prev_val:
+            drop_ratio = (prev_val - new_val) / prev_val
+            if drop_ratio > max_drop_ratio:
+                violations.append(
+                    f"{table}: {prev_val} -> {new_val} (-{drop_ratio:.1%})"
+                )
+    if violations:
+        raise SnapshotRowDropError(
+            "Candidate snapshot aborted by >5% row-drop guard: " + "; ".join(violations)
+        )
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
@@ -1122,6 +1218,8 @@ def build_snapshot(
     mode: str = "fixture",
     built_at_utc: str | None = None,
     production_payload: dict[str, Any] | None = None,
+    signing_private_key_pem: str | None = None,
+    signing_key_id: str | None = None,
 ) -> dict[str, Any]:
     if mode not in {"fixture", "production"}:
         raise ValueError(f"Unsupported snapshot build mode: {mode}")
@@ -1167,12 +1265,18 @@ def build_snapshot(
             conn.close()
 
         sqlite_sha256 = _compute_sha256(tmp_sqlite)
-        manifest = {
+        manifest: dict[str, Any] = {
             "schemaVersion": SNAPSHOT_SCHEMA_VERSION,
             "builtAtUtc": timestamp,
             "sqliteSha256": sqlite_sha256,
             "rowCounts": row_counts,
         }
+        if signing_private_key_pem:
+            manifest = sign_manifest_ed25519(
+                manifest,
+                signing_private_key_pem,
+                key_id=signing_key_id,
+            )
 
         manifest_fd, tmp_manifest_str = tempfile.mkstemp(
             prefix=f".{target_manifest.name}.",

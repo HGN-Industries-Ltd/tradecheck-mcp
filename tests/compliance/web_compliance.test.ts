@@ -1,7 +1,12 @@
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { composeRegistry } from "../../src/packs/composer.js";
+import { renderBillingPortalPage, renderCheckoutGatePage } from "../../src/server/billing_pages.js";
 import { parseCbamFormParams, renderCbamPage } from "../../src/server/cbam_page.js";
+import { renderCheckoutSuccessPage } from "../../src/server/checkout_success_page.js";
+import { createPaidMcpHttpServer } from "../../src/server/http_server.js";
+import { renderLandingPage } from "../../src/server/landing_page.js";
 import { renderRefundsPage, renderSupportPage, renderTermsPage } from "../../src/server/legal_pages.js";
 import { renderLlmsTxt } from "../../src/server/llms_txt.js";
 import { parsePlaygroundFormParams, renderPlaygroundPage } from "../../src/server/playground_page.js";
@@ -170,6 +175,101 @@ describe("Web Legal, Privacy, Status & llms.txt Compliance (COMP-CORP-03, COMP-T
       });
       expect(renderLlmsTxt(mktConfig, registry, store.getMetadata())).toContain("x-mcp-license-key");
     } finally {
+      store.close();
+    }
+  });
+
+  it("UK PECR: all rendered HTML pages and HTTP responses emit zero tracking scripts, zero external fonts, and zero Set-Cookie headers", async () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HTTP_MAX_RETRIES: "0",
+      ACTIVE_PACKS: "all",
+      PUBLIC_BASE_URL: "https://mcp.hgn.industries",
+      API_KEY_STORE_MODE: "memory",
+    });
+    const store = ReadOnlySnapshotStore.open(FIXTURE_DB, FIXTURE_MANIFEST);
+    const registry = composeRegistry(config.ACTIVE_PACKS, store);
+    const snapMeta = store.getMetadata();
+
+    const pages: Array<{ readonly route: string; readonly html: string }> = [
+      { route: "/", html: renderLandingPage(config, registry, snapMeta) },
+      { route: "/privacy", html: renderPrivacyPage() },
+      { route: "/terms", html: renderTermsPage() },
+      { route: "/refunds", html: renderRefundsPage() },
+      { route: "/support", html: renderSupportPage() },
+      { route: "/status", html: renderStatusPage(config, registry, snapMeta, true) },
+      {
+        route: "/try",
+        html: renderPlaygroundPage({
+          config,
+          snapshot: snapMeta,
+          state: { kind: "idle" },
+          formValues: {},
+        }),
+      },
+      {
+        route: "/uk-cbam-2027",
+        html: renderCbamPage({
+          config,
+          snapshot: snapMeta,
+          sectorSummaries: store.listCbamSectorSummaries(),
+          state: { kind: "idle" },
+          formValues: {},
+        }),
+      },
+      { route: "/checkout", html: renderCheckoutGatePage({ config, plan: "pro_monthly" }) },
+      { route: "/billing", html: renderBillingPortalPage({ config }) },
+      {
+        route: "/checkout/success",
+        html: renderCheckoutSuccessPage({
+          result: { status: "pending" },
+          publicBaseUrl: config.PUBLIC_BASE_URL,
+        }),
+      },
+    ];
+
+    const forbiddenPatterns = [
+      "google-analytics",
+      "googletagmanager",
+      "fonts.googleapis",
+      "fonts.gstatic",
+      "facebook",
+      "mixpanel",
+      "posthog",
+      "segment",
+    ];
+    for (const { route, html } of pages) {
+      const lower = html.toLowerCase();
+      expect(lower, `${route} must contain zero inline <script>`).not.toContain("<script");
+      for (const tracker of forbiddenPatterns) {
+        expect(lower, `${route} must not include ${tracker}`).not.toContain(tracker);
+      }
+    }
+
+    const server = createPaidMcpHttpServer({ config, registry, snapshotStore: store });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (const route of [
+        "/",
+        "/privacy",
+        "/terms",
+        "/refunds",
+        "/support",
+        "/status",
+        "/try",
+        "/uk-cbam-2027",
+        "/checkout",
+        "/billing",
+      ]) {
+        const res = await fetch(`http://127.0.0.1:${port}${route}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("set-cookie")).toBeNull();
+      }
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
       store.close();
     }
   });

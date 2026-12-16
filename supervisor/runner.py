@@ -30,7 +30,12 @@ from .publishers import (
     PullRequestReceipt,
 )
 from .repair_agent import GeminiHydrogenRepairAgent
-from .snapshot_builder import REPO_ROOT, build_snapshot
+from .snapshot_builder import (
+    REPO_ROOT,
+    SnapshotRowDropError,
+    build_snapshot,
+    enforce_row_drop_guard,
+)
 from .social.drafter import draft_from_snapshot_diff, send_approval_digest_email
 from .social.store import FirestoreSocialStore, SocialPostStore
 from .upstream_sources import (
@@ -226,11 +231,20 @@ def run_daily_cycle(
             candidate_sqlite = active_work_dir / "paidmcp_candidate.sqlite"
             candidate_manifest = active_work_dir / "paidmcp_candidate.manifest.json"
             try:
+                builder_kwargs: dict[str, Any] = {
+                    "mode": "production",
+                    "production_payload": report.production_payload,
+                }
+                if config.snapshot_signing_private_key_pem:
+                    builder_kwargs["signing_private_key_pem"] = (
+                        config.snapshot_signing_private_key_pem
+                    )
+                if config.snapshot_signing_key_id:
+                    builder_kwargs["signing_key_id"] = config.snapshot_signing_key_id
                 active_snapshot_builder(
                     candidate_sqlite,
                     candidate_manifest,
-                    mode="production",
-                    production_payload=report.production_payload,
+                    **builder_kwargs,
                 )
             except AssertionError:
                 raise
@@ -276,22 +290,19 @@ def run_daily_cycle(
             try:
                 publisher = gcs_publisher or GcsSnapshotPublisher(config.gcs_snapshot_bucket)
                 previous_manifest: dict[str, Any] | None = None
-                if (config.social_auto_draft_enabled or social_store is not None) and hasattr(
-                    publisher, "read_active_manifest"
-                ):
-                    try:
-                        previous_manifest = publisher.read_active_manifest()
-                    except Exception as exc:
-                        print(
-                            json.dumps(
-                                {
-                                    "event": "social_previous_manifest_read_failed",
-                                    "message": scrub_secrets(str(exc), config),
-                                }
-                            ),
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                if hasattr(publisher, "read_active_manifest"):
+                    previous_manifest = publisher.read_active_manifest()
+                new_manifest = json.loads(candidate_manifest.read_text(encoding="utf-8"))
+                prev_counts = (
+                    previous_manifest.get("rowCounts")
+                    if isinstance(previous_manifest, dict)
+                    else None
+                )
+                new_counts = (
+                    new_manifest.get("rowCounts") if isinstance(new_manifest, dict) else None
+                )
+                if isinstance(prev_counts, dict) and isinstance(new_counts, dict):
+                    enforce_row_drop_guard(new_counts, prev_counts, max_drop_ratio=0.05)
                 receipt = publisher.publish_snapshot(candidate_sqlite, candidate_manifest)
             except AssertionError:
                 raise

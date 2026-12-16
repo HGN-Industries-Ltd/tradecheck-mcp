@@ -105,13 +105,18 @@ export async function startServerFromEnv(
   const hasLocalSnapshot =
     existsSync(config.SNAPSHOT_SQLITE_PATH) && existsSync(config.SNAPSHOT_MANIFEST_PATH);
 
+  const pubKeyPem = config.SNAPSHOT_SIGNING_PUBLIC_KEY_PEM;
   if (hasLocalSnapshot) {
     snapshotStore = ReadOnlySnapshotStore.open(
       config.SNAPSHOT_SQLITE_PATH,
-      config.SNAPSHOT_MANIFEST_PATH
+      config.SNAPSHOT_MANIFEST_PATH,
+      pubKeyPem
     );
   } else if (gcsSource) {
-    const bootstrapped = await bootstrapSnapshotFromGcs({ source: gcsSource });
+    const bootstrapped = await bootstrapSnapshotFromGcs({
+      source: gcsSource,
+      ...(pubKeyPem ? { snapshotSigningPublicKeyPem: pubKeyPem } : {}),
+    });
     snapshotStore = bootstrapped.store;
     bootstrapStagingDir = bootstrapped.stagedDir;
     const meta = snapshotStore.getMetadata();
@@ -125,7 +130,8 @@ export async function startServerFromEnv(
   } else {
     snapshotStore = ReadOnlySnapshotStore.open(
       config.SNAPSHOT_SQLITE_PATH,
-      config.SNAPSHOT_MANIFEST_PATH
+      config.SNAPSHOT_MANIFEST_PATH,
+      pubKeyPem
     );
   }
 
@@ -137,6 +143,7 @@ export async function startServerFromEnv(
       store: snapshotStore,
       targetSqlitePath: config.SNAPSHOT_SQLITE_PATH,
       targetManifestPath: config.SNAPSHOT_MANIFEST_PATH,
+      ...(pubKeyPem ? { snapshotSigningPublicKeyPem: pubKeyPem } : {}),
     });
     const onSynced = (result: SnapshotSyncResult): void => {
       if (result.updated) {
@@ -195,16 +202,26 @@ export async function startServerFromEnv(
 
   let apiKeyStore: ApiKeyStore | undefined;
   if (config.API_KEY_STORE_MODE === "firestore") {
-    apiKeyStore = new FirestoreApiKeyStore({ firestore: firestore! });
+    apiKeyStore = new FirestoreApiKeyStore({
+      firestore: firestore!,
+      ...(config.CLAIM_TOKEN_SECRET ? { claimTokenSecret: config.CLAIM_TOKEN_SECRET } : {}),
+    });
   } else if (config.API_KEY_STORE_MODE === "memory") {
-    apiKeyStore = new InMemoryApiKeyStore();
+    apiKeyStore = new InMemoryApiKeyStore({
+      ...(config.CLAIM_TOKEN_SECRET ? { claimTokenSecret: config.CLAIM_TOKEN_SECRET } : {}),
+    });
   }
 
   let freeTrialStore: FreeTrialStore | undefined;
   if (config.FREE_TRIAL_DAILY_LIMIT > 0) {
     freeTrialStore = firestore
-      ? new FirestoreFreeTrialStore({ firestore })
-      : new InMemoryFreeTrialStore();
+      ? new FirestoreFreeTrialStore({
+          firestore,
+          ...(config.SANDBOX_IP_PEPPER ? { ipPepper: config.SANDBOX_IP_PEPPER } : {}),
+        })
+      : new InMemoryFreeTrialStore({
+          ...(config.SANDBOX_IP_PEPPER ? { ipPepper: config.SANDBOX_IP_PEPPER } : {}),
+        });
   }
 
   let welcomeEmailSender: WelcomeEmailSender | undefined;
