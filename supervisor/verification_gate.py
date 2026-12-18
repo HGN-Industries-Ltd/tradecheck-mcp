@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -17,7 +18,11 @@ CommandRunner = Callable[
 
 DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 180.0
 MAX_SUBPROCESS_OUTPUT_BYTES = 64 * 1024
+MAX_GATE_EXCERPT_CHARS = 4000
 _TRUNCATION_SUFFIX = "\n...[output truncated]"
+_TAIL_OMITTED_PREFIX = "...[earlier output omitted]\n"
+_NODE_EXPERIMENTAL_WARNING_RE = re.compile(r"^\(node:\d+\) ExperimentalWarning: .+$")
+_NODE_TRACE_WARNINGS_HINT = "(Use `node --trace-warnings ...` to show where the warning was created)"
 
 _SAFE_GATE_ENV_KEYS: frozenset[str] = frozenset(
     {
@@ -182,12 +187,68 @@ def _build_sanitized_gate_env(candidate_sqlite: Path | None) -> dict[str, str]:
     for key, value in os.environ.items():
         if key.upper() in _SAFE_GATE_ENV_KEYS:
             env[key] = value
+    env["NODE_NO_WARNINGS"] = "1"
     if candidate_sqlite is not None:
         env["SNAPSHOT_SQLITE_PATH"] = str(candidate_sqlite)
         manifest_candidate = candidate_sqlite.with_suffix(".manifest.json")
         if manifest_candidate.exists():
             env["SNAPSHOT_MANIFEST_PATH"] = str(manifest_candidate)
     return env
+
+
+def _strip_node_warning_noise(text: str) -> str:
+    kept_lines = [
+        line
+        for line in text.splitlines()
+        if not _NODE_EXPERIMENTAL_WARNING_RE.match(line.strip())
+        and line.strip() != _NODE_TRACE_WARNINGS_HINT
+    ]
+    return "\n".join(kept_lines).strip()
+
+
+def _tail_excerpt(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= len(_TAIL_OMITTED_PREFIX):
+        return text[-limit:]
+    return f"{_TAIL_OMITTED_PREFIX}{text[-(limit - len(_TAIL_OMITTED_PREFIX)):]}"
+
+
+def _format_gate_failure_excerpt(
+    stdout: str,
+    stderr: str,
+    *,
+    max_chars: int = MAX_GATE_EXCERPT_CHARS,
+) -> str:
+    raw_stdout = stdout.strip()
+    raw_stderr = stderr.strip()
+    clean_stderr = _strip_node_warning_noise(raw_stderr)
+
+    if clean_stderr and raw_stdout:
+        prefix_stderr = "[stderr]\n"
+        sep_stdout = "\n\n[stdout]\n"
+        available = max_chars - len(prefix_stderr) - len(sep_stdout)
+        if len(clean_stderr) + len(raw_stdout) <= available:
+            return f"{prefix_stderr}{clean_stderr}{sep_stdout}{raw_stdout}"
+        half = available // 2
+        if len(clean_stderr) <= half:
+            stderr_part = clean_stderr
+            stdout_part = _tail_excerpt(raw_stdout, available - len(stderr_part))
+        elif len(raw_stdout) <= half:
+            stdout_part = raw_stdout
+            stderr_part = _tail_excerpt(clean_stderr, available - len(stdout_part))
+        else:
+            stderr_part = _tail_excerpt(clean_stderr, half)
+            stdout_part = _tail_excerpt(raw_stdout, available - half)
+        return f"{prefix_stderr}{stderr_part}{sep_stdout}{stdout_part}"
+
+    if clean_stderr:
+        return _tail_excerpt(clean_stderr, max_chars)
+    if raw_stdout:
+        return _tail_excerpt(raw_stdout, max_chars)
+    if raw_stderr:
+        return _tail_excerpt(raw_stderr, max_chars)
+    return ""
 
 
 def _validate_git_ref(ref: str) -> str:
@@ -357,11 +418,10 @@ def run_verification_gate(
         else:
             proc = command_runner(cmd, repo_root, env)
         if proc.returncode != 0:
-            raw_err = proc.stderr.strip() or proc.stdout.strip()
             return VerificationGateResult(
                 passed=False,
                 failed_command=cmd_label,
-                stderr_excerpt=raw_err[:4000],
+                stderr_excerpt=_format_gate_failure_excerpt(proc.stdout, proc.stderr),
                 commands_executed=tuple(executed),
             )
 

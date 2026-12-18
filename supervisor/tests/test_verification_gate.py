@@ -305,3 +305,90 @@ def test_default_command_runner_resolves_npm_executable_cross_platform(tmp_path:
     result = _default_command_runner(["npm", "--version"], tmp_path, None)
     assert result.returncode == 0
     assert result.stdout.strip() != ""
+
+
+def test_run_verification_gate_sets_node_no_warnings_in_sanitized_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_secret")
+    observed_envs: list[Mapping[str, str] | None] = []
+
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        observed_envs.append(env)
+        return _completed(cmd, returncode=0, stdout="")
+
+    result = run_verification_gate(tmp_path, None, command_runner=runner)
+    assert result.passed is True
+    gate_env = observed_envs[2]
+    assert gate_env is not None
+    assert gate_env.get("NODE_NO_WARNINGS") == "1"
+    assert "STRIPE_SECRET_KEY" not in gate_env
+
+
+def test_run_verification_gate_strips_node_experimental_warnings_and_preserves_stdout_failure_tail(
+    tmp_path: Path,
+) -> None:
+    warning_block = (
+        "(node:104) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
+        "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    )
+    noisy_stderr = warning_block * 40
+    assert len(noisy_stderr) > 5000
+
+    failing_stdout = (
+        "X" * 5000
+        + "\nFAIL tests/compliance/sbom_gate.test.ts\n"
+        + "Error: Cannot find module '../../scripts/check_sbom_and_licenses.mjs'\n"
+    )
+
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        if list(cmd) == ["npm", "test"]:
+            return _completed(cmd, returncode=1, stdout=failing_stdout, stderr=noisy_stderr)
+        return _completed(cmd, returncode=0, stdout="")
+
+    result = run_verification_gate(tmp_path, None, command_runner=runner)
+    assert result.passed is False
+    assert result.failed_command == "npm test"
+    assert len(result.stderr_excerpt) <= 4000
+    assert "ExperimentalWarning" not in result.stderr_excerpt
+    assert "FAIL tests/compliance/sbom_gate.test.ts" in result.stderr_excerpt
+    assert "check_sbom_and_licenses.mjs" in result.stderr_excerpt
+
+
+def test_run_verification_gate_combines_real_stderr_and_stdout_tails_within_limit(
+    tmp_path: Path,
+) -> None:
+    long_stderr = "S" * 5000 + "\nSTDERR_ROOT_CAUSE_TAIL\n"
+    long_stdout = "O" * 5000 + "\nSTDOUT_VITEST_SUMMARY_TAIL\n"
+
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        if list(cmd) == ["npm", "test"]:
+            return _completed(cmd, returncode=1, stdout=long_stdout, stderr=long_stderr)
+        return _completed(cmd, returncode=0, stdout="")
+
+    result = run_verification_gate(tmp_path, None, command_runner=runner)
+    assert result.passed is False
+    assert len(result.stderr_excerpt) <= 4000
+    assert "STDERR_ROOT_CAUSE_TAIL" in result.stderr_excerpt
+    assert "STDOUT_VITEST_SUMMARY_TAIL" in result.stderr_excerpt
+
+
+def test_run_verification_gate_falls_back_to_raw_stderr_when_only_warnings_and_empty_stdout(
+    tmp_path: Path,
+) -> None:
+    warning_only_stderr = (
+        "(node:104) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
+        "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    )
+
+    def runner(cmd: Sequence[str], cwd: Path, env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+        if list(cmd) == ["npm", "test"]:
+            return _completed(cmd, returncode=1, stdout="", stderr=warning_only_stderr)
+        return _completed(cmd, returncode=0, stdout="")
+
+    result = run_verification_gate(tmp_path, None, command_runner=runner)
+    assert result.passed is False
+    assert result.stderr_excerpt != ""
+    assert "ExperimentalWarning" in result.stderr_excerpt
+    assert len(result.stderr_excerpt) <= 4000
